@@ -14,9 +14,9 @@
       url = "github:nix-community/home-manager/7690127e7e1c90ab1dcaff525d0dafbeb7e14182";
       inputs.nixpkgs.follows = "hyprland/nixpkgs";
     };
-    hyprland.url = "github:hyprwm/Hyprland/36b2e0cfe0c6094dbc47bd42a437431315bb3087";
+    hyprland.url = "github:hyprwm/Hyprland/11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947";
     hy3 = {
-      url = "github:outfoxxed/hy3/42b7ed8fd9aefd3f36e5f617afd5071245c67853";
+      url = "github:outfoxxed/hy3/4c0199b42967b3511e3520b75cfa1f6411fb7e87";
       inputs.hyprland.follows = "hyprland";
     };
   };

@@ -371,12 +371,12 @@ in
 
   assertions = [
     {
-      assertion = hyprlandRev == "36b2e0cfe0c6094dbc47bd42a437431315bb3087";
-      message = "The Hyprland input must remain pinned to v0.56.0.";
+      assertion = hyprlandRev == "11cbc6c577b84ffb1edf4df3fc5b6128c3ae6947";
+      message = "The Hyprland input must remain pinned to v0.57.2.";
     }
     {
-      assertion = hy3Rev == "42b7ed8fd9aefd3f36e5f617afd5071245c67853";
-      message = "The hy3 input must remain pinned to hl0.56.0.1.";
+      assertion = hy3Rev == "4c0199b42967b3511e3520b75cfa1f6411fb7e87";
+      message = "The hy3 input must remain pinned to hl0.57.0.";
     }
     {
       assertion = config.wayland.windowManager.hyprland.finalPackage == null;

@@ -63,7 +63,7 @@ the exact root GPU helper path but does not run that helper automatically.
 
 ## Intel GPU bridge
 
-The audited helper has been installed. It created the exact Mesa 26.1.5 driver
+The audited helper has been installed. It created the exact Mesa 26.2.6 driver
 link, tmpfiles rule, and GC root without changing PRIME mode or the i3 session.
 Use these commands to inspect or reapply the current generation:
 
