@@ -22,7 +22,7 @@ export interface HyprClient {
 	address: string;
 	class: string;
 	pid: number;
-	workspace: { id: number; name: string };
+	workspace: { id?: number; name: string };
 	monitor: number;
 	at: [number, number];
 	size: [number, number];
@@ -47,7 +47,7 @@ export interface HyprMonitor {
 }
 
 export interface HyprWorkspace {
-	id: number;
+	id?: number;
 	name: string;
 	monitor: string;
 	windows: number;

@@ -33,14 +33,17 @@ export function buildSnapshot(input: SnapshotInput): Snapshot {
 	const seenSessions = new Set<string>();
 
 	for (const client of input.clients) {
-		if (client.class !== TERMINAL_CLASS || !client.mapped || client.workspace.id === -1) continue;
+		// Hyprland 0.57 omits the id of special workspaces (0.56 gave negatives), and restore
+		// skips those anyway; -1 is 0.56's "no workspace".
+		const wsId = client.workspace.id;
+		if (client.class !== TERMINAL_CLASS || !client.mapped || wsId === undefined || wsId === -1) continue;
 		const pids = reachablePids(client.pid, input.procs, input.tmux);
 		const beacon = [...pids].map((pid) => beaconByPid.get(pid)).find((b) => b !== undefined);
 		if (!beacon?.sessionFile || seenSessions.has(beacon.sessionFile)) continue;
 		seenSessions.add(beacon.sessionFile);
-		const monitor = wsMonitor.get(client.workspace.id) ?? monitorById.get(client.monitor) ?? "";
+		const monitor = wsMonitor.get(wsId) ?? monitorById.get(client.monitor) ?? "";
 		agents.push({
-			workspace: { id: client.workspace.id, name: client.workspace.name, monitor },
+			workspace: { id: wsId, name: client.workspace.name, monitor },
 			monitor,
 			rect: { x: client.at[0], y: client.at[1], w: client.size[0], h: client.size[1] },
 			floating: client.floating,

@@ -122,6 +122,23 @@ test("buildSnapshot records only terminals running a pi whose session file exist
 	assert.equal(snap.monitors[0].activeWorkspace, "2");
 });
 
+test("buildSnapshot skips terminals on a workspace without an id (special, Hyprland 0.57)", () => {
+	const { procs, tmux, beacons } = fixture();
+	const snap = buildSnapshot({
+		clients: [client(10, 2, 3862), client(20, 2, 4476, { workspace: { name: "special:scratch" } })],
+		monitors: [monitor],
+		workspaces: [{ id: 2, name: "2", monitor: "DP-3", windows: 1 }, { name: "special:scratch", monitor: "DP-3", windows: 1 }],
+		beacons,
+		procs,
+		tmux,
+		instance: "inst-1",
+		bootId: "boot",
+		now: new Date("2026-10-27T10:00:00Z"),
+		exists: () => true,
+	});
+	assert.deepEqual(snap.agents.map((a) => a.sessionFile), ["/s/a.jsonl"]);
+});
+
 const agent = (sessionFile: string, x: number, extra: Partial<Agent> = {}): Agent => ({
 	workspace: { id: 2, name: "2", monitor: "DP-3" },
 	monitor: "DP-3",
