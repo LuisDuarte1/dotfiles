@@ -223,9 +223,9 @@ bindGlobal("XF86AudioLowerVolume", hl.dsp.exec_cmd("pactl set-sink-volume @DEFAU
 bindGlobal("XF86AudioMute", hl.dsp.exec_cmd("pactl set-sink-mute @DEFAULT_SINK@ toggle"), { locked = true })
 bindGlobal("XF86AudioMicMute", hl.dsp.exec_cmd("pactl set-source-mute @DEFAULT_SOURCE@ toggle"), { locked = true })
 
--- Hold Ctrl, then AltGr (an ordinary key to binds). The portal keeps press and release in order, where
--- start/stop execs raced; its app id is empty because the portal can't name hex.service as an app.
-bindGlobal("CTRL + ISO_Level3_Shift", hl.dsp.global(":dictation"))
+-- Hold AltGr, then Left: the reverse order would consume every lone Left as a chord prefix. The portal
+-- shortcut keeps press and release in order; its app id is empty, the portal can't name hex.service.
+bindGlobal("MOD5 + ISO_Level3_Shift + Left", hl.dsp.global(":dictation"))
 
 local workspaceBindings = {
     { keycode = "code:10", workspace = 1 },

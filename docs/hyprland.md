@@ -223,11 +223,11 @@ with the Hyprland session, and downloads the English-only
 `parakeet_unified_en` model through `hex-model.service`. It transcribes while
 you talk, so the text is ready when you let go.
 
-- Hold **Right Ctrl, then AltGr**, speak, and let go. Ctrl has to go down
-  first; either key may come up first. Hyprland sends the chord to Hex as its
-  `:dictation` portal shortcut (`hyprctl globalshortcuts`; the app id is empty
-  under `hex.service`), so Hex's Hold or double-tap mode applies, and a Ctrl
-  still held is harmless because Hex pastes with Ctrl.
+- Hold **AltGr, then Left arrow**, speak, and let go of Left. AltGr has to go
+  down first: the chord is two ordinary keys to Hyprland, and binding the
+  reverse order would swallow every lone Left press. Hyprland sends it to Hex
+  as the `:dictation` portal shortcut (`hyprctl globalshortcuts`; the app id is
+  empty under `hex.service`), so Hex's Hold mode applies.
 - Hex pastes with Ctrl+Shift+V (`paste_with_shift`), so kitty pastes too.
 - Text comes out in Labs › Dictation style **Casual** (lowercase starts, "i"),
   Labs › Tech words spells terms the standard way (GitHub, API, PRs),
