@@ -215,6 +215,27 @@ How it works:
 - A pi started before the extension existed needs one manual `/reload` first.
   `/reload` does not swap the pi binary; a pi update still needs a restart.
 
+## Hex dictation
+
+[Hex](https://github.com/anomalyco/hex) transcribes speech on this machine and
+pastes it at the cursor. Home Manager runs it as the `hex.service` user unit
+with the Hyprland session, and downloads the `parakeet_v3` model (25 European
+languages, detected as you speak) through `hex-model.service`.
+
+- Hold **Super, then AltGr**, speak, and let go. Super has to go down first.
+  Let go of both keys together, because a key still held when Hex pastes
+  changes the paste shortcut.
+- Hex pastes with Ctrl+Shift+V (`paste_with_shift`), so kitty pastes too.
+- Waybar shows `REC` while Hex records and `TXT` while it transcribes. Click
+  it to open Hex's window. The tray icon has the rest: paste last, models,
+  enable/disable, quit.
+
+```bash
+hex status --json
+hex logs -n 40
+journalctl --user -u hex -u hex-model
+```
+
 ## Keyboard validation
 
 The Wayland keymap keeps Portuguese `pt` and translates the Xmodmap override for

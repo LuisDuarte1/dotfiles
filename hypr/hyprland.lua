@@ -223,6 +223,11 @@ bindGlobal("XF86AudioLowerVolume", hl.dsp.exec_cmd("pactl set-sink-volume @DEFAU
 bindGlobal("XF86AudioMute", hl.dsp.exec_cmd("pactl set-sink-mute @DEFAULT_SINK@ toggle"), { locked = true })
 bindGlobal("XF86AudioMicMute", hl.dsp.exec_cmd("pactl set-source-mute @DEFAULT_SOURCE@ toggle"), { locked = true })
 
+-- Hold Super, then AltGr, to dictate with Hex. AltGr is an ordinary key to Hyprland's binds, so AltGr
+-- first can't be bound; the release bind keeps the press-time mods, so it fires even after Super is up.
+bindGlobal("SUPER + ISO_Level3_Shift", hl.dsp.exec_cmd("hex dictation start"))
+bindGlobal("SUPER + ISO_Level3_Shift", hl.dsp.exec_cmd("hex dictation stop"), { release = true })
+
 local workspaceBindings = {
     { keycode = "code:10", workspace = 1 },
     { keycode = "code:11", workspace = 2 },

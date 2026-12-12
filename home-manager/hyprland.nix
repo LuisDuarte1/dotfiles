@@ -65,6 +65,20 @@ let
       notify-send -a pi "Reloading pi" "Sent to $live open pi session(s). Busy ones reload after their current tool turn and continue."
     '';
   };
+  # Hex has no dictation event stream, so Waybar polls the running Hex; idle or not running
+  # prints an empty text, which hides the module.
+  hexWaybar = pkgs.writeShellApplication {
+    name = "hex-waybar";
+    runtimeInputs = [ config.programs.hex.package pkgs.jq ];
+    text = ''
+      state=$(hex status --json 2>/dev/null | jq -r '.capture.state // empty' 2>/dev/null || true)
+      case "$state" in
+        recording) echo '{"text":"REC","class":"recording","tooltip":"Hex is recording"}' ;;
+        transcribing) echo '{"text":"TXT","class":"transcribing","tooltip":"Hex is transcribing"}' ;;
+        *) echo '{"text":""}' ;;
+      esac
+    '';
+  };
   portalsConf = pkgs.writeText "hyprland-portals.conf" ''
     [preferred]
     default=hyprland;gtk
@@ -89,6 +103,7 @@ in
     packages = [
       agentLayout
       chromePackage
+      hexWaybar
       hyprlandPackage
       piReloadAll
     ] ++ (with pkgs; [
@@ -185,6 +200,17 @@ in
 
   programs.home-manager.enable = true;
   xdg.enable = true;
+
+  # Hyprland hands the portal's Hex shortcuts no key, so hyprland.lua binds `hex dictation` itself.
+  # Ctrl+Shift+V pastes in kitty too; Chrome takes it as a plain-text paste.
+  programs.hex = {
+    enable = true;
+    autostart = true;
+    systemdTarget = "hyprland-session.target";
+    model = "parakeet_v3";
+    installModel = true;
+    settings.paste_with_shift = true;
+  };
 
   targets.genericLinux = {
     enable = true;

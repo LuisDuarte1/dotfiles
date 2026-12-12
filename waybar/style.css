@@ -32,6 +32,7 @@ window#waybar {
   padding: 0 12px;
 }
 
+#custom-hex,
 #pulseaudio,
 #network,
 #cpu,
@@ -41,6 +42,14 @@ window#waybar {
 #clock,
 #tray {
   padding: 0 8px;
+}
+
+#custom-hex.recording {
+  color: #ff5566;
+}
+
+#custom-hex.transcribing {
+  color: #ffcc66;
 }
 
 #battery.warning {

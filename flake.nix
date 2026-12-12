@@ -19,9 +19,16 @@
       url = "github:outfoxxed/hy3/4c0199b42967b3511e3520b75cfa1f6411fb7e87";
       inputs.hyprland.follows = "hyprland";
     };
+    # Same nixpkgs as the GPU bridge's Mesa: Hex built on an older glibc than the driver finds no
+    # Vulkan adapter, and its window needs Vulkan even when inference runs on the CPU.
+    hex = {
+      url = "github:anomalyco/hex/v3.8.1";
+      inputs.nixpkgs.follows = "hyprland/nixpkgs";
+      inputs.home-manager.follows = "home-manager";
+    };
   };
 
-  outputs = { self, nixpkgs, hunk, home-manager, hyprland, hy3 }:
+  outputs = { self, nixpkgs, hunk, home-manager, hyprland, hy3, hex }:
     let
       system = "x86_64-linux";
 
@@ -66,7 +73,10 @@
           hyprlandRev = hyprland.rev;
           hy3Rev = hy3.rev;
         };
-        modules = [ ./home-manager/hyprland.nix ];
+        modules = [
+          ./home-manager/hyprland.nix
+          hex.homeManagerModules.hex
+        ];
       };
 
       # Expose `pi-coding-agent` as its own attribute so `pi-update` can build
