@@ -7,7 +7,8 @@ Streams this session's JSONL to a store, opt-in per environment.
 - A timer started at `session_start` uploads them; a failed store costs disk, not latency.
 - `session_start` stops any previous uploader first, and `session_shutdown` stops this one (in-flight
   aborted, unfinished segments stay spooled): **nothing is sent on shutdown**.
-- `/sessions` prints `sent / deferred (423, 429) / failed / pending` and a `DEGRADED` line if the
+- `/sessions` prints `sent / deferred (423, 429) / failed / pending` — plus the failure reason
+  (`failed 8 (connect 8)`, `(http 8)`, `(timeout 8)`) when there is one — and a `DEGRADED` line if the
   spool cap ever dropped a segment; `/sessions off|on` is the kill switch.
 - A `423` is the store's per-object **write lock**, not "already present" (measured: it only appears
   with concurrent PUTs of the same key, and a re-PUT of an existing object answers 201 and

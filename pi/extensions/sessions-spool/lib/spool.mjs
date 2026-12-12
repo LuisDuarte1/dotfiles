@@ -180,12 +180,18 @@ function chunkAtNewlines(buf, maxBytes) {
 }
 
 /**
- * 66-bit fingerprint of a digest row: the row's *content*, minus the context that is allowed to
- * change without making it a different entry (`gen` — a rewrite bumps it, `cwd` — a caller may not
- * know it). Everything else distinguishes a rewrite of the same entry from a true re-emission.
+ * 66-bit fingerprint of a digest row: the row's *content*, minus the one field that is expected to
+ * change on every rewrite — `gen` — so a migration does not re-emit rows whose content it preserved.
+ *
+ * `cwd` stays **in** the key. It is part of the row a query sees, so it is content, not context: with
+ * it stripped, a rewrite that changed only the working directory was deduped against the old row and
+ * the store kept the stale `cwd` (measured: 0 rows and the old path for a `cd`-then-rewrite). The
+ * cost of keeping it is one re-emit per entry *per cwd change* — a session started elsewhere, not a
+ * per-turn cost — and the seen-set is capped, so the second rewrite of an unchanged path still
+ * dedupes.
  */
 function digestKey(row) {
-  const { gen: _gen, cwd: _cwd, ...rest } = row;
+  const { gen: _gen, ...rest } = row;
   return createHash("sha1").update(JSON.stringify(rest)).digest("base64").slice(0, 11);
 }
 
@@ -248,12 +254,38 @@ export function spoolOnce(opts) {
 
   // A session file that got *smaller* was rewritten (v1→v3 migration on load, truncation). Byte
   // offsets from the old generation are meaningless, so start a new prefix instead of corrupting.
+  let bumped = false;
   if (st.size < offset) {
     gen += 1;
     offset = 0;
     seq = 0;
+    bumped = true;
   }
-  if (st.size === offset) return { ...none, gen, offset };
+  // The bumped generation is state, and both early returns below happen *because* of it (a
+  // truncation-to-empty means `size === offset === 0`; a rewrite whose last line is still partial
+  // means `lastNl < 0`). Leaving without writing it back kept gen=1 / offset=141 on disk, so the next
+  // call — after the rewrite grew the file past 141 B — spooled from the stale offset under the stale
+  // gen: one segment `off=141-199` holding the tail of a line, i.e. a raw gen=1 prefix that is not the
+  // file and digest rows that could not even be parsed (measured: 0 rows for the entry).
+  const persistBump = () => {
+    if (!bumped) return;
+    writeStateAtomic(sessionId, {
+      sessionId,
+      sessionFile,
+      cwd,
+      gen,
+      offset,
+      seq,
+      digestSeen: seen,
+      digestSeenTruncated: truncated,
+      updatedAt: new Date().toISOString(),
+    });
+    bumped = false;
+  };
+  if (st.size === offset) {
+    persistBump();
+    return { ...none, gen, offset };
+  }
 
   const fd = fs.openSync(sessionFile, "r");
   let buf;
@@ -266,7 +298,10 @@ export function spoolOnce(opts) {
 
   // Only complete lines: a partially written trailing line stays for the next call.
   const lastNl = buf.lastIndexOf(0x0a);
-  if (lastNl < 0) return { ...none, gen, offset };
+  if (lastNl < 0) {
+    persistBump();
+    return { ...none, gen, offset };
+  }
   const usable = buf.subarray(0, lastNl + 1);
 
   // Spool cap: drop the oldest unsent segments rather than grow without bound. Plan §4.5: the drop

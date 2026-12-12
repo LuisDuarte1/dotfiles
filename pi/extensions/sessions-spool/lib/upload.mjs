@@ -416,13 +416,26 @@ export function createUploader({
       return stopped;
     },
     stats: snapshot,
-    /** One line for a footer / `/sessions`: ok / deferred (why) / failed, and what is pending. */
+    /** One line for a footer / `/sessions`: ok / deferred (why) / failed (why), and what is pending. */
     summary: () => {
       const s = snapshot();
+      // Per-reason failures are what separates "the sink is down" (connect) from "the sink answers
+      // 5xx" (http) from "the sink is slow" (timeout); only shown when something actually failed, so
+      // the healthy line stays one short row.
+      const why = s.failed
+        ? [
+            s.failHttp ? `http ${s.failHttp}` : "",
+            s.failConnect ? `connect ${s.failConnect}` : "",
+            s.failTimeout ? `timeout ${s.failTimeout}` : "",
+            s.failOther ? `other ${s.failOther}` : "",
+          ]
+            .filter(Boolean)
+            .join(", ")
+        : "";
       const parts = [
         `sent ${s.ok}/${s.attempts}`,
         `deferred ${s.deferred} (423 ${s.deferred423}, 429 ${s.deferred429})`,
-        `failed ${s.failed}`,
+        `failed ${s.failed}${why ? ` (${why})` : ""}`,
         `pending ${s.pending}`,
         `${Math.round(s.bytes / 1024)} KiB`,
       ];

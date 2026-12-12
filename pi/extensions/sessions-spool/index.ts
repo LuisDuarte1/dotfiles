@@ -5,7 +5,7 @@
 //   * every handler is wrapped: a spool/upload fault must not fail a session
 //   * uploads happen in a timer started at session_start, bounded and backed off
 //   * /sessions shows the counters, /sessions off|on is the kill switch
-//   * session_shutdown sends nothing (plan §4.6) and stops the uploader it started
+//   * session_shutdown sends nothing (plan §4 item 6) and stops the uploader it started
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
@@ -116,7 +116,7 @@ export default function sessionSpool(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", (() => {
     try {
-      // Plan §4.6: no network here. The old code kicked the uploader, and because kick() defers with
+      // Plan §4 item 6: no network here. The old code kicked the uploader, and because kick() defers with
       // setImmediate the request landed *after* the handler, i.e. a shutdown that "sends nothing"
       // still opened a PUT. Leftover segments are drained by the next session start.
       teardown();
