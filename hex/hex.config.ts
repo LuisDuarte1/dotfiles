@@ -12,8 +12,6 @@ export function pausesToSemicolons(text: string): string {
     if (!word.endsWith(".") || stem === "" || stem.includes(".")) continue
     if (ABBREVIATIONS.has(stem.toLowerCase())) continue
     parts[i] = `${stem};`
-    const next = parts[i + 2]
-    if (/^[A-Z][a-z]/.test(next)) parts[i + 2] = next[0].toLowerCase() + next.slice(1)
   }
   return parts.join("")
 }
@@ -22,7 +20,7 @@ export default defineHexConfig({
   transformations: {
     "pause-semicolons": {
       name: "Long pauses as semicolons",
-      description: "A full stop mid-dictation becomes a semicolon and the next word stays lowercase",
+      description: "A full stop mid-dictation becomes a semicolon; casing is left to the style and tech words",
       transform: (text) => pausesToSemicolons(text),
     },
   },

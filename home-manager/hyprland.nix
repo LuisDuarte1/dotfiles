@@ -225,6 +225,7 @@ in
       "labs.dictation_style" = true;
       "labs.dictation_style_choice" = "casual";
       "labs.live_typing" = true;
+      "labs.tech_words" = true;
       "dictation_processing.default_mode" = {
         name = "Global";
         transformations = [ "pause-semicolons" ];

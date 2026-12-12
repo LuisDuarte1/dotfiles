@@ -230,6 +230,7 @@ you talk, so the text is ready when you let go.
   still held is harmless because Hex pastes with Ctrl.
 - Hex pastes with Ctrl+Shift+V (`paste_with_shift`), so kitty pastes too.
 - Text comes out in Labs › Dictation style **Casual** (lowercase starts, "i"),
+  Labs › Tech words spells terms the standard way (GitHub, API, PRs),
   and `hex/hex.config.ts` turns a long pause, which the model writes as a full
   stop, into a semicolon. Activation copies that file into `~/.config/hex`;
   edit it in the repo, because Hex won't load a symlinked config.
