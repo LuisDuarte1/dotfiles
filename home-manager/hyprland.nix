@@ -207,7 +207,7 @@ in
     enable = true;
     autostart = true;
     systemdTarget = "hyprland-session.target";
-    model = "parakeet_v3";
+    model = "parakeet_unified_en";
     installModel = true;
     settings.paste_with_shift = true;
   };

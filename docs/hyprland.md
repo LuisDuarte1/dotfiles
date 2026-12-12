@@ -219,8 +219,9 @@ How it works:
 
 [Hex](https://github.com/anomalyco/hex) transcribes speech on this machine and
 pastes it at the cursor. Home Manager runs it as the `hex.service` user unit
-with the Hyprland session, and downloads the `parakeet_v3` model (25 European
-languages, detected as you speak) through `hex-model.service`.
+with the Hyprland session, and downloads the English-only
+`parakeet_unified_en` model through `hex-model.service`. It transcribes while
+you talk, so the text is ready when you let go.
 
 - Hold **Right Ctrl, then AltGr**, speak, and let go. Ctrl has to go down
   first; either key may come up first. Hyprland sends the chord to Hex as its
