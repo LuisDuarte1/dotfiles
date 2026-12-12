@@ -222,9 +222,11 @@ pastes it at the cursor. Home Manager runs it as the `hex.service` user unit
 with the Hyprland session, and downloads the `parakeet_v3` model (25 European
 languages, detected as you speak) through `hex-model.service`.
 
-- Hold **Super, then AltGr**, speak, and let go. Super has to go down first.
-  Let go of both keys together, because a key still held when Hex pastes
-  changes the paste shortcut.
+- Hold **Right Ctrl, then AltGr**, speak, and let go. Ctrl has to go down
+  first; either key may come up first. Hyprland sends the chord to Hex as its
+  `:dictation` portal shortcut (`hyprctl globalshortcuts`; the app id is empty
+  under `hex.service`), so Hex's Hold or double-tap mode applies, and a Ctrl
+  still held is harmless because Hex pastes with Ctrl.
 - Hex pastes with Ctrl+Shift+V (`paste_with_shift`), so kitty pastes too.
 - Waybar shows `REC` while Hex records and `TXT` while it transcribes. Click
   it to open Hex's window. The tray icon has the rest: paste last, models,
