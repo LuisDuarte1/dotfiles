@@ -1,0 +1,192 @@
+#!/bin/bash
+set -euo pipefail
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+info()    { echo -e "${BLUE}[sandbox-provision]${NC} $*"; }
+success() { echo -e "${GREEN}[sandbox-provision]${NC} $*"; }
+warn()    { echo -e "${YELLOW}[sandbox-provision]${NC} $*"; }
+error()   { echo -e "${RED}[sandbox-provision]${NC} Error: $*" >&2; }
+
+# Sandbox-only dependencies: what this repo's config needs *inside* a disposable guest, and what
+# nothing else provides there. Today that is one package:
+#
+#   xonsh -- pi's bg-do extension (pi/extensions/bg-do) runs its job engine as a persistent
+#   `xonsh --no-rc <engine>.xsh` process, so without xonsh every bg_do call fails with
+#   "xonsh engine did not start (is xonsh installed and on PATH?)" and agents fall back to
+#   foreground sleeps. Measured in the pi session store: 10/10 bg_do calls failed in every
+#   sandbox, and 72 commands then polled with sleep >= 30s (~105k sleep-seconds).
+#
+# Why the dotfiles own it: on a workstation xonsh comes from flake.nix (`paths`), so the
+# dependency is already declared here -- the sandbox is just the other environment this repo is
+# installed into (infrad's sbx-bootstrap-dotfiles clones it to ~/dotfiles and links bin/), and it
+# is a Debian guest with nix and pip3 but no xonsh. Keeping the install next to the extension that
+# needs it means the two cannot drift.
+#
+# Contract, because this runs from a background boot service in every sandbox class:
+#   * idempotent -- present is a no-op, and a half-installed attempt is retried;
+#   * no sudo -- pip --user or a nix profile; nothing is written outside $HOME;
+#   * soft-fail -- it exits 0 unless --strict, so a missing network or PyPI leaves the sandbox
+#     exactly as it was and pi still works (bg_do is the only thing that degrades);
+#   * never touches a NixOS host: there xonsh comes from the flake, and `pip install --user`
+#     into a nix python would fight the profile.
+#
+# Not apt: Debian bookworm's xonsh is 0.13.4 (six years behind the 0.19 that pip installs), and
+# `apt-get install python3-pip` would fight the image over /usr/bin/python3, which is a symlink
+# into /nix/store in these guests (dpkg reports no owner for it).
+show_help() {
+    cat <<'EOF'
+Usage: sandbox-provision [OPTIONS]
+
+Install the dependencies this repo needs only inside a sandbox (a disposable guest that clones
+the dotfiles), today: xonsh, for pi's bg_do extension.
+
+Runs automatically from the sandbox's dotfiles bootstrap; safe to re-run by hand.
+
+Options:
+  --check     Only report whether the dependencies are present (exit 1 if not)
+  --force     Provision even when this does not look like a sandbox
+  --strict    Exit non-zero when provisioning fails (default: warn and exit 0)
+  -h, --help  Show this help
+
+Examples:
+  sandbox-provision            # provision if we are in a sandbox
+  sandbox-provision --check    # is xonsh there?
+EOF
+}
+
+# --- detection ---------------------------------------------------------------
+
+# A sandbox is a Cloud Hypervisor guest from the sandbox image (/etc/sbx-ch-image), an older
+# kata sandbox (the /etc/sbx dir the supervisor writes into), or anything running the
+# workspace-backed runtime (/workspace/.sandbox). SBX_CLASS is set by the supervisor.
+is_sandbox() {
+    [ -e /etc/sbx-ch-image ] || [ -d /etc/sbx ] || [ -d /workspace/.sandbox ] \
+        || [ -n "${SBX_CLASS:-}" ]
+}
+
+# NixOS: /run/current-system is the generation link. There the packages come from flake.nix, and
+# a user pip install into the nix python is at best redundant and at worst shadows it.
+is_nixos() {
+    [ -e /run/current-system ]
+}
+
+have_xonsh() {
+    command -v xonsh >/dev/null 2>&1 || [ -x "$HOME/.local/bin/xonsh" ]
+}
+
+report() {
+    if have_xonsh; then
+        success "xonsh: $("$HOME"/.local/bin/xonsh --version 2>/dev/null || xonsh --version 2>/dev/null) at $(command -v xonsh 2>/dev/null || echo "$HOME/.local/bin/xonsh")"
+        return 0
+    fi
+    warn "xonsh: missing (bg_do will report \"xonsh engine did not start\")"
+    return 1
+}
+
+# --- installation ------------------------------------------------------------
+
+# Each attempt is verified by the binary itself, not by pip's exit code: a pip that installs the
+# package but not the console script (or into a python the shell cannot reach) is a failure here.
+#
+# A venv, not `pip install --user`: the guest's python3 is nix's, and nixpkgs marks it
+# EXTERNALLY-MANAGED (PEP 668), so pip refuses every install -- `--user` included -- with "This
+# command has been disabled as it tries to modify the immutable /nix/store filesystem" (measured
+# 2026-12-12 in a live sandbox). `--break-system-packages` silences that, but a venv needs no
+# override, works with whatever python3 the guest has (the image's, or one a session added) and
+# keeps xonsh's dependencies out of the user site-packages.
+VENV=${SANDBOX_PROVISION_VENV:-$HOME/.local/share/sandbox-provision/xonsh}
+
+try_venv() {
+    command -v python3 >/dev/null 2>&1 || return 1
+    if [ ! -x "$VENV/bin/xonsh" ]; then
+        info "installing xonsh in a venv ($VENV)"
+        python3 -m venv "$VENV" >/dev/null 2>&1 || return 1
+        "$VENV/bin/pip" install --quiet --disable-pip-version-check xonsh >/dev/null 2>&1 \
+            || return 1
+    fi
+    [ -x "$VENV/bin/xonsh" ] || return 1
+    # ~/.local/bin is on PATH for sessions (~/.profile and bash/bashrc both add it) and belongs to
+    # no package manager, so a link there is the same move the rest of bin/ makes.
+    mkdir -p "$HOME/.local/bin"
+    ln -sfn "$VENV/bin/xonsh" "$HOME/.local/bin/xonsh"
+    have_xonsh
+}
+
+# Last resort for a guest with no usable python3/ensurepip: the nix profile directory is already
+# on PATH in a sandbox (/etc/profile.d/00-sbx-env.sh), so this needs no sudo and survives a reboot.
+# Slow (~1 min: it resolves nixpkgs), hence last.
+try_nix() {
+    command -v nix >/dev/null 2>&1 || return 1
+    info "installing xonsh with nix profile (slow: fetches nixpkgs)"
+    nix profile install --quiet nixpkgs#xonsh >/dev/null 2>&1 || return 1
+    have_xonsh
+}
+
+provision() {
+    if have_xonsh; then
+        success "xonsh already present; nothing to do"
+        return 0
+    fi
+
+    if try_venv; then
+        return 0
+    fi
+    if try_nix; then
+        return 0
+    fi
+    return 1
+}
+
+# --- main --------------------------------------------------------------------
+
+mode=provision
+force=0
+strict=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --check)  mode=check ;;
+        --force)  force=1 ;;
+        --strict) strict=1 ;;
+        --help|-h) show_help; exit 0 ;;
+        *)        error "Unknown option: $1"; show_help; exit 1 ;;
+    esac
+    shift
+done
+
+if is_nixos; then
+    info "NixOS host: xonsh comes from flake.nix, nothing to provision"
+    exit 0
+fi
+
+if ! is_sandbox && [ "$force" -ne 1 ]; then
+    info "not a sandbox (no /etc/sbx-ch-image, /etc/sbx or /workspace/.sandbox); nothing to do"
+    exit 0
+fi
+
+if [ "$mode" = check ]; then
+    report || exit 1
+    exit 0
+fi
+
+if ! provision; then
+    warn "could not install xonsh (no pip3, no usable nix); bg_do stays unavailable"
+    [ "$strict" -eq 1 ] && exit 1
+    exit 0
+fi
+
+if report; then
+    # The console script lands in ~/.local/bin, which the sandbox's ~/.profile and this repo's
+    # bashrc both put on PATH; pi started from a login shell therefore sees it on the next
+    # session. Say so, because an *already running* pi keeps the environment it started with.
+    case ":$PATH:" in
+        *":$HOME/.local/bin:"*) ;;
+        *) warn "$HOME/.local/bin is not on PATH in this shell; sessions get it from ~/.profile" ;;
+    esac
+fi
+exit 0

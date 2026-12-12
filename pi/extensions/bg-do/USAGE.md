@@ -200,6 +200,13 @@ While a `bg.notify` is pending, a line above the editor shows its job, what it w
 the job has run and its last output line. `alt+p` (or `/bg [bg-N]`) opens the job inspector: every
 job of the session, and per job its live log, `o` to copy a `tail -f` command and `x x` to kill it.
 
+## Requirements (xonsh)
+The engine is a `xonsh` process, so `xonsh` must be on `PATH`. On a workstation it comes from this
+repo's `flake.nix`; inside a sandbox nothing ships it, so `bin/sandbox-provision` installs it (a
+venv under `~/.local/share/sandbox-provision/xonsh`, linked as `~/.local/bin/xonsh`) — the sandbox's
+dotfiles bootstrap runs that at boot, and it is safe to run by hand. Without it every call fails
+with `xonsh engine did not start (is xonsh installed and on PATH?)`.
+
 ## For other extensions
 Whenever the number of running jobs changes, and on every reattach, the extension emits
 `pi.events.emit("bg-do:running", n)` with that number. It emits 0 when the engine goes away.

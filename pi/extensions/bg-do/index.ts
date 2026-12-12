@@ -274,7 +274,10 @@ export default function bgDo(pi: ExtensionAPI) {
 				tail = readFileSync(logPath, "utf8").slice(-800);
 			} catch {}
 			const hint = tail ? "\n" + tail : "";
-			throw new Error("xonsh engine did not start (is xonsh installed and on PATH?)" + hint);
+			throw new Error(
+				"xonsh engine did not start (is xonsh installed and on PATH? in a sandbox, run `sandbox-provision`)" +
+					hint,
+			);
 		})();
 		ready = p;
 		p.catch(() => {
