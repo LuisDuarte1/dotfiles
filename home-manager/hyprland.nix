@@ -21,6 +21,7 @@ let
     if [[ "''${XDG_SESSION_TYPE:-}" == "wayland" && -n "''${WAYLAND_DISPLAY:-}" ]]; then
       exec /usr/bin/google-chrome-stable \
         --ozone-platform=wayland \
+        --enable-wayland-ime \
         --enable-features=WebRtcPipeWireCamera,WebRtcPipeWireCapturer \
         "$@"
     fi
@@ -223,6 +224,7 @@ in
       # semicolons. It runs after the style, so it sees Casual's text.
       "labs.dictation_style" = true;
       "labs.dictation_style_choice" = "casual";
+      "labs.live_typing" = true;
       "dictation_processing.default_mode" = {
         name = "Global";
         transformations = [ "pause-semicolons" ];
