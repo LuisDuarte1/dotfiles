@@ -207,9 +207,11 @@ venv under `~/.local/share/sandbox-provision/xonsh`, linked as `~/.local/bin/xon
 dotfiles bootstrap runs that at boot, and it is safe to run by hand.
 
 That install is backgrounded and, in an ordinary sandbox class (apt `git` + clone + venv/pip), lands
-**~40–90 s after boot**, so a `bg_do` call inside that window fails. The error therefore names the
-absolute path, because the bare name is not on `PATH` yet — `~/.local/bin` is only linked once
-`link_configs` has run:
+**~40–90 s after boot**, so a `bg_do` call inside that window fails. The error names the absolute
+path, which works from the moment the clone exists and does not depend on `PATH`: the sandbox's
+dotfiles bootstrap links `bin/` into `~/.local/bin` and runs the script immediately after, so a bare
+`sandbox-provision` works too. Only the first seconds of that window — before the clone, hence before
+the link — have neither:
 
 ```
 xonsh engine did not start (is xonsh installed and on PATH? in a sandbox, run `~/dotfiles/bin/sandbox-provision`)
