@@ -22,8 +22,8 @@ error()   { echo -e "${RED}[sandbox-provision]${NC} Error: $*" >&2; }
 #   foreground sleeps. Measured in the pi session store: 10/10 bg_do calls failed in every
 #   sandbox, and 72 commands then polled with sleep >= 30s (~105k sleep-seconds).
 #
-# Why the dotfiles own it: on a workstation xonsh comes from flake.nix (`paths`), so the
-# dependency is already declared here -- the sandbox is just the other environment this repo is
+# Why the dotfiles own it: on a workstation xonsh comes from the DOTFILES' flake.nix (`paths`), so
+# the dependency is already declared here -- the sandbox is just the other environment this repo is
 # installed into (infrad's sbx-bootstrap-dotfiles clones it to ~/dotfiles and links bin/), and it
 # is a Debian guest with nix and pip3 but no xonsh. Keeping the install next to the extension that
 # needs it means the two cannot drift.
@@ -36,9 +36,19 @@ error()   { echo -e "${RED}[sandbox-provision]${NC} Error: $*" >&2; }
 #   * never touches a NixOS host: there xonsh comes from the flake, and `pip install --user`
 #     into a nix python would fight the profile.
 #
-# Not apt: Debian bookworm's xonsh is 0.13.4 (six years behind the 0.19 that pip installs), and
-# `apt-get install python3-pip` would fight the image over /usr/bin/python3, which is a symlink
-# into /nix/store in these guests (dpkg reports no owner for it).
+# Not apt: Debian bookworm's xonsh is 0.13.4, and `apt-get install python3-pip` would fight the
+# image over /usr/bin/python3, which is a symlink into /nix/store in these guests (dpkg reports no
+# owner for it).
+#
+# Two installers, and the order is deliberate -- the venv is preferred:
+#   * venv (try_venv, first): installs PyPI's current release (0.25.0 when this was written) in
+#     seconds, needs nothing from the nix daemon, and keeps xonsh's deps out of the user site;
+#   * nix profile (try_nix, last): resolves `nixpkgs#xonsh`, so its version is whatever `nixpkgs`
+#     resolves to (0.19.9 in the repo's nixos-25.11 pin; a registry-fresh nixpkgs is newer) and it
+#     costs ~1 min (it evaluates and fetches nixpkgs). Kept because it is the only path left for a
+#     guest whose python/ensurepip is unusable.
+# A stale venv is not "present": have_xonsh() runs `--version`, so a broken one is rebuilt here
+# instead of being reported as installed.
 show_help() {
     cat <<'EOF'
 Usage: sandbox-provision [OPTIONS]
@@ -50,9 +60,12 @@ Runs automatically from the sandbox's dotfiles bootstrap; safe to re-run by hand
 
 Options:
   --check     Only report whether the dependencies are present (exit 1 if not)
-  --force     Provision even when this does not look like a sandbox
+  --force     Provision even where the guards would stop it (not a sandbox, or a NixOS host)
   --strict    Exit non-zero when provisioning fails (default: warn and exit 0)
   -h, --help  Show this help
+
+Without --force this is a no-op outside a sandbox and on NixOS, where xonsh comes from
+the dotfiles' flake.nix.
 
 Examples:
   sandbox-provision            # provision if we are in a sandbox
@@ -76,13 +89,33 @@ is_nixos() {
     [ -e /run/current-system ]
 }
 
+# The binary we would run: PATH first (a nix profile or a distro package), then our own link.
+# A dangling link fails the [-x] test, so it is not found at all -- the caller probes whatever comes
+# back and treats a non-zero `--version` as missing.
+xonsh_bin() {
+    if command -v xonsh >/dev/null 2>&1; then
+        command -v xonsh
+    elif [ -x "$HOME/.local/bin/xonsh" ]; then
+        echo "$HOME/.local/bin/xonsh"
+    else
+        return 1
+    fi
+}
+
+# "Present" is a `--version` probe, not an [-x] test: a venv whose python moved, a half-installed
+# console script or a dangling link is executable and exits non-zero. An [-x] predicate called those
+# "present" forever, so provision() short-circuited, report() printed nothing and the bg_do hint kept
+# sending the user to a script that says "nothing to do". Probing makes them installable again.
 have_xonsh() {
-    command -v xonsh >/dev/null 2>&1 || [ -x "$HOME/.local/bin/xonsh" ]
+    local bin
+    bin=$(xonsh_bin) || return 1
+    "$bin" --version >/dev/null 2>&1
 }
 
 report() {
-    if have_xonsh; then
-        success "xonsh: $("$HOME"/.local/bin/xonsh --version 2>/dev/null || xonsh --version 2>/dev/null) at $(command -v xonsh 2>/dev/null || echo "$HOME/.local/bin/xonsh")"
+    local bin version
+    if bin=$(xonsh_bin) && version=$("$bin" --version 2>/dev/null); then
+        success "xonsh: ${version:-unknown} at $bin"
         return 0
     fi
     warn "xonsh: missing (bg_do will report \"xonsh engine did not start\")"
@@ -104,7 +137,11 @@ VENV=${SANDBOX_PROVISION_VENV:-$HOME/.local/share/sandbox-provision/xonsh}
 
 try_venv() {
     command -v python3 >/dev/null 2>&1 || return 1
-    if [ ! -x "$VENV/bin/xonsh" ]; then
+    # Probe the venv's own binary, not its existence: a venv whose python3 is gone (an upgrade in the
+    # guest) or whose pip died halfway is a directory with an executable in it, and skipping the
+    # reinstall on that basis is how a half-installed attempt survived every retry.
+    if ! "$VENV/bin/xonsh" --version >/dev/null 2>&1; then
+        rm -rf "$VENV"
         info "installing xonsh in a venv ($VENV)"
         python3 -m venv "$VENV" >/dev/null 2>&1 || return 1
         "$VENV/bin/pip" install --quiet --disable-pip-version-check xonsh >/dev/null 2>&1 \
@@ -159,8 +196,8 @@ while [[ $# -gt 0 ]]; do
     shift
 done
 
-if is_nixos; then
-    info "NixOS host: xonsh comes from flake.nix, nothing to provision"
+if is_nixos && [ "$force" -ne 1 ]; then
+    info "NixOS host: xonsh comes from the dotfiles' flake.nix, nothing to provision (--force overrides)"
     exit 0
 fi
 

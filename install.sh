@@ -193,8 +193,8 @@ ln -sf "$(pwd)/bin/pi-update" ~/.local/bin/pi-update
 ln -sf "$(pwd)/bin/validate-review-plan" ~/.local/bin/validate-review-plan
 ln -sf "$(pwd)/bin/reset-camera" ~/.local/bin/reset-camera
 ln -sf "$(pwd)/bin/ci-wait" ~/.local/bin/ci-wait
-# Sandbox-only provisioning (xonsh for bg_do). A no-op on NixOS -- there xonsh comes from
-# flake.nix -- and a sandbox's own dotfiles bootstrap calls it directly.
+# Sandbox-only provisioning (xonsh for bg_do). A no-op on NixOS -- there xonsh comes from this
+# repo's flake.nix -- and a sandbox's own dotfiles bootstrap calls it directly.
 ln -sf "$(pwd)/bin/sandbox-provision" ~/.local/bin/sandbox-provision
 
 # Symlink systemd user services

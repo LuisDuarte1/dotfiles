@@ -204,8 +204,19 @@ job of the session, and per job its live log, `o` to copy a `tail -f` command an
 The engine is a `xonsh` process, so `xonsh` must be on `PATH`. On a workstation it comes from this
 repo's `flake.nix`; inside a sandbox nothing ships it, so `bin/sandbox-provision` installs it (a
 venv under `~/.local/share/sandbox-provision/xonsh`, linked as `~/.local/bin/xonsh`) — the sandbox's
-dotfiles bootstrap runs that at boot, and it is safe to run by hand. Without it every call fails
-with `xonsh engine did not start (is xonsh installed and on PATH?)`.
+dotfiles bootstrap runs that at boot, and it is safe to run by hand.
+
+That install is backgrounded and, in an ordinary sandbox class (apt `git` + clone + venv/pip), lands
+**~40–90 s after boot**, so a `bg_do` call inside that window fails. The error therefore names the
+absolute path, because the bare name is not on `PATH` yet — `~/.local/bin` is only linked once
+`link_configs` has run:
+
+```
+xonsh engine did not start (is xonsh installed and on PATH? in a sandbox, run `~/dotfiles/bin/sandbox-provision`)
+```
+
+`~/dotfiles/bin/sandbox-provision` works in that window (the repo is already cloned); waiting, or
+running it once by hand, is the whole recovery. Without xonsh every call fails like that.
 
 ## For other extensions
 Whenever the number of running jobs changes, and on every reattach, the extension emits

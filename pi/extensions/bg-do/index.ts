@@ -275,7 +275,7 @@ export default function bgDo(pi: ExtensionAPI) {
 			} catch {}
 			const hint = tail ? "\n" + tail : "";
 			throw new Error(
-				"xonsh engine did not start (is xonsh installed and on PATH? in a sandbox, run `sandbox-provision`)" +
+				"xonsh engine did not start (is xonsh installed and on PATH? in a sandbox, run `~/dotfiles/bin/sandbox-provision`)" +
 					hint,
 			);
 		})();
