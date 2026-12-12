@@ -1,6 +1,7 @@
 // Spool: cut the growing session JSONL into immutable, gzip'd segments plus a redacted digest
 // tier. Nothing here touches the network — that is the whole point (see notes/plan-session-store.md §4).
 
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,6 +9,30 @@ import zlib from "node:zlib";
 import { digestEntry } from "./digest.mjs";
 
 export const DEFAULT_MAX_SEGMENT_BYTES = 256 * 1024;
+
+// Bounded dedupe memory for the digest tier. A key is the *content* of the digest row, so the cap is
+// a count of distinct emitted rows, not a count of file entries.
+//
+// Why bounded and why by content:
+//   * the old state stored full entry ids (~39 B each incl. JSON quoting for a 36-char UUID, and the
+//     README claimed 13 B): 10 000 ids = 392 KB of state, re-read and re-stringified on every turn —
+//     18.4 ms of a turn_end (measure with `node harness/micro.mjs digest-state`). A 11-char base64
+//     sha1 prefix is 66 bits, ~14 B quoted, so 4 096 of them is ~57 KB *regardless of session length*.
+//   * the old state keyed on the bare id, so an entry that legitimately repeats an id with different
+//     content (pi rewrites an entry, a tool retries) was dropped: measured 0 rows for a same-id
+//     different-text line. Hashing the row (minus `gen`, which is what changes on a rewrite) keeps a
+//     real repeat and still skips a true re-emission of an earlier generation.
+// When the cap trips, the *oldest* hashes are evicted and `digestSeenTruncated` is set: a later gen
+// bump (rewrite/fork/truncation) may then re-emit digest rows for entries older than the last 4 096.
+// Raw is never deduped, so `cat segments == original file` and the raw tier is unaffected — the
+// worst case is duplicate rows in a queryable, redacted tier, never a lost byte.
+export const DIGEST_SEEN_CAP = 4096;
+
+// How often the spool-cap check is allowed to walk the spool tree. `spoolSizeBytes()` walking every
+// spool file on every turn is the remaining growth term in `spoolOnce` (plan §3.2); the walk is now
+// at most once a second (or immediately, when the last known size is close to the cap), so the cap
+// can be exceeded by at most one second of appends.
+const CAP_CHECK_INTERVAL_MS = 1000;
 
 export function stateRoot() {
   if (process.env.PI_SESSIONS_STATE) return process.env.PI_SESSIONS_STATE;
@@ -90,7 +115,7 @@ export function markSent(segment) {
  * Delete legacy `*.sent` files left by the old rename-on-success behaviour (they are already in the
  * store, so they are dead weight on disk). Best effort, depth-bounded, and *bounded per call*: the
  * real tree had 8 319 of them = 302 ms of unlink in one pass, far too much for a hook, so the caller
- * runs this from the timer, in slices, until `more` is false.
+ * runs this in slices, from the timer and only while nothing is pending, until `more` is false.
  * @returns {{removed:number, more:boolean}}
  */
 export function sweepSentFiles(limit = 2000) {
@@ -155,8 +180,22 @@ function chunkAtNewlines(buf, maxBytes) {
 }
 
 /**
+ * 66-bit fingerprint of a digest row: the row's *content*, minus the context that is allowed to
+ * change without making it a different entry (`gen` — a rewrite bumps it, `cwd` — a caller may not
+ * know it). Everything else distinguishes a rewrite of the same entry from a true re-emission.
+ */
+function digestKey(row) {
+  const { gen: _gen, cwd: _cwd, ...rest } = row;
+  return createHash("sha1").update(JSON.stringify(rest)).digest("base64").slice(0, 11);
+}
+
+// Last known pending size, so a turn does not walk the whole spool (see CAP_CHECK_INTERVAL_MS).
+const capState = { at: 0, bytes: 0 };
+
+/**
  * Cut everything appended since the last call into segments. Local disk only, single-digit ms.
- * @returns {{segments:number, bytes:number, ms:number, gen:number, offset:number}}
+ * @returns {{segments:number, bytes:number, ms:number, gen:number, offset:number, dropped:number,
+ *            droppedBytes:number, digestRows:number, digestSeenSize:number, digestSeenTruncated:boolean}}
  */
 export function spoolOnce(opts) {
   const t0 = process.hrtime.bigint();
@@ -168,7 +207,21 @@ export function spoolOnce(opts) {
     maxSegmentBytes = DEFAULT_MAX_SEGMENT_BYTES,
     maxSpoolBytes = 256 * 1024 * 1024,
   } = opts;
-  const none = { segments: 0, bytes: 0, ms: 0, gen: readState(sessionId)?.gen ?? 1, offset: readState(sessionId)?.offset ?? 0, digestRows: 0, rawGzBytes: 0, digestGzBytes: 0 };
+  const prev = sessionId ? readState(sessionId) : null;
+  const none = {
+    segments: 0,
+    bytes: 0,
+    ms: 0,
+    gen: prev?.gen ?? 1,
+    offset: prev?.offset ?? 0,
+    dropped: 0,
+    droppedBytes: 0,
+    digestRows: 0,
+    digestSeenSize: (prev?.digestSeen ?? []).length,
+    digestSeenTruncated: prev?.digestSeenTruncated === true,
+    rawGzBytes: 0,
+    digestGzBytes: 0,
+  };
   if (!sessionFile || !sessionId) return none;
 
   let st;
@@ -177,19 +230,21 @@ export function spoolOnce(opts) {
   } catch {
     return none;
   }
-  const prev = readState(sessionId);
   let gen = prev?.gen ?? 1;
   let offset = prev?.offset ?? 0;
   let seq = prev?.seq ?? 0;
-  // Entry ids already emitted to the digest tier across *all* generations of this session. A
+  // Digest rows already emitted across *all* generations of this session, as content hashes. A
   // rewritten file (migration / fork / truncation) bumps gen and re-spools its whole prefix from
-  // offset 0; the entries keep their ids, so without this the digest tier carries every old row
-  // again (measured on a real session: gen=1 639 rows, gen=2 1 169 rows, 633 of them re-emitted).
-  // Raw stays exact-by-range
-  // and is NOT deduped: cat segments == original file is a hard rule, and a rewritten prefix is
-  // legitimately new bytes. Only the digest tier dedupes, by entry id. The set is ~13 B per entry
-  // in the state file (530 entries ≈ 7 KiB): the one unbounded term there, and cheap.
-  const digestSeen = new Set(Array.isArray(prev?.digestIds) ? prev.digestIds : []);
+  // offset 0; the entry ids (and their rows) are unchanged, so without this the digest tier carries
+  // every old row again (measured on a real session: gen=1 639 rows, gen=2 1 169 rows, 633 of them
+  // re-emitted). Raw stays exact-by-range and is NOT deduped: cat segments == original file is a
+  // hard rule, and a rewritten prefix is legitimately new bytes.
+  const seen = Array.isArray(prev?.digestSeen) ? [...prev.digestSeen] : [];
+  const seenSet = new Set(seen);
+  let truncated = prev?.digestSeenTruncated === true;
+  // Old state files carried full ids under `digestIds`; they are ignored (that id-only key is the
+  // bug this replaces). One gen bump on a session that was in flight across the upgrade can
+  // therefore re-emit its already-sent rows once.
 
   // A session file that got *smaller* was rewritten (v1→v3 migration on load, truncation). Byte
   // offsets from the old generation are meaningless, so start a new prefix instead of corrupting.
@@ -214,17 +269,27 @@ export function spoolOnce(opts) {
   if (lastNl < 0) return { ...none, gen, offset };
   const usable = buf.subarray(0, lastNl + 1);
 
-  // Spool cap: drop the oldest unsent segments rather than grow without bound.
-  if (spoolSizeBytes() + usable.length > maxSpoolBytes) {
-    const pending = listSegments();
-    let freed = 0;
+  // Spool cap: drop the oldest unsent segments rather than grow without bound. Plan §4.5: the drop
+  // is never silent — the caller logs it once and shows a degraded flag (returned as `dropped`).
+  let pending = null;
+  if (Date.now() - capState.at >= CAP_CHECK_INTERVAL_MS || capState.bytes + usable.length > maxSpoolBytes) {
+    pending = listSegments();
+    capState.at = Date.now();
+    capState.bytes = pending.reduce((a, s) => a + s.bytes, 0);
+  }
+  let dropped = 0;
+  let droppedBytes = 0;
+  if (capState.bytes + usable.length > maxSpoolBytes) {
+    pending = pending || listSegments();
     for (const s of pending) {
-      if (freed >= usable.length) break;
+      if (droppedBytes >= usable.length) break;
       try {
         fs.unlinkSync(s.file);
-        freed += s.bytes;
+        dropped += 1;
+        droppedBytes += s.bytes;
       } catch {}
     }
+    capState.at = 0; // the size just changed a lot; re-walk next turn
   }
 
   const gdir = path.join(spoolDir(sessionId), `gen=${gen}`);
@@ -255,10 +320,13 @@ export function spoolOnce(opts) {
         } catch {
           continue;
         }
-        if (entry?.id && digestSeen.has(entry.id)) continue; // already in an earlier generation
         const row = digestEntry(entry, { sessionId, gen, cwd });
-        if (row) rows.push(JSON.stringify(row));
-        if (entry?.id) digestSeen.add(entry.id);
+        if (!row) continue;
+        const key = digestKey(row);
+        if (seenSet.has(key)) continue; // this exact row was already emitted (an earlier generation)
+        seen.push(key);
+        seenSet.add(key);
+        rows.push(JSON.stringify(row));
       }
       if (rows.length) {
         const dgz = zlib.gzipSync(Buffer.from(rows.join("\n") + "\n"), { level: 6 });
@@ -269,6 +337,17 @@ export function spoolOnce(opts) {
     }
   }
 
+  // Keep the cap cache honest between walks: this process just added these bytes. Deletions by the
+  // uploader are not subtracted (an over-estimate can only make the cap drop slightly early).
+  capState.bytes += written;
+
+  // Bounded: evict the oldest hashes first and remember that dedupe is now partial.
+  while (seen.length > DIGEST_SEEN_CAP) {
+    seenSet.delete(seen[0]);
+    seen.shift();
+    truncated = true;
+  }
+
   writeStateAtomic(sessionId, {
     sessionId,
     sessionFile,
@@ -276,7 +355,8 @@ export function spoolOnce(opts) {
     gen,
     offset: offset + written,
     seq,
-    digestIds: [...digestSeen],
+    digestSeen: seen,
+    digestSeenTruncated: truncated,
     updatedAt: new Date().toISOString(),
   });
 
@@ -286,7 +366,11 @@ export function spoolOnce(opts) {
     ms: Number(process.hrtime.bigint() - t0) / 1e6,
     gen,
     offset: offset + written,
+    dropped,
+    droppedBytes,
     digestRows,
+    digestSeenSize: seen.length,
+    digestSeenTruncated: truncated,
     rawGzBytes,
     digestGzBytes,
   };

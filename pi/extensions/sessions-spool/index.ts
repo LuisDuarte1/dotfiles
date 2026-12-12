@@ -5,6 +5,7 @@
 //   * every handler is wrapped: a spool/upload fault must not fail a session
 //   * uploads happen in a timer started at session_start, bounded and backed off
 //   * /sessions shows the counters, /sessions off|on is the kill switch
+//   * session_shutdown sends nothing (plan §4.6) and stops the uploader it started
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import fs from "node:fs";
@@ -24,6 +25,11 @@ export default function sessionSpool(pi: ExtensionAPI) {
   let cwd: string | undefined;
   let lastFlushMs = 0;
   let segments = 0;
+  // Plan §4.5: a spool-cap drop is never silent.
+  let dropped = 0;
+  let droppedBytes = 0;
+  let degraded = false;
+  let dropLogged = false;
 
   const log = (msg: string) => {
     try {
@@ -33,6 +39,17 @@ export default function sessionSpool(pi: ExtensionAPI) {
     } catch {
       /* logging must never throw either */
     }
+  };
+
+  // One uploader at a time: a new session_start (a resumed/forked session, or pi reloading the
+  // extension) used to leave the previous uploader and its timer running, so the old drain and the
+  // new one fought over the same spool and nothing ever stopped. stop() aborts in-flight requests
+  // (whatever is unfinished stays spooled) and refuses new work.
+  const teardown = () => {
+    if (timer) clearInterval(timer);
+    timer = null;
+    uploader?.stop();
+    uploader = null;
   };
 
   // Local, bounded, never throws. This is the only thing a turn ever pays for.
@@ -49,6 +66,18 @@ export default function sessionSpool(pi: ExtensionAPI) {
       });
       lastFlushMs = r.ms;
       segments += r.segments;
+      if (r.dropped > 0) {
+        dropped += r.dropped;
+        droppedBytes += r.droppedBytes;
+        degraded = true;
+        if (!dropLogged) {
+          dropLogged = true;
+          log(
+            `spool cap hit: dropped the ${r.dropped} oldest unsent segment(s) (${r.droppedBytes} B) for ` +
+              `${path.basename(sessionFile || "")}; the raw tier for them is lost, later turns continue`,
+          );
+        }
+      }
       if (r.segments > 0) uploader?.kick();
     } catch (err: any) {
       log(`spool: ${err?.message || err}`);
@@ -57,6 +86,7 @@ export default function sessionSpool(pi: ExtensionAPI) {
 
   pi.on("session_start", (event: any, ctx: any) => {
     try {
+      teardown();
       sessionFile = ctx?.sessionManager?.getSessionFile?.();
       sessionId = ctx?.sessionManager?.getSessionId?.();
       cwd = ctx?.sessionManager?.getCwd?.() || ctx?.cwd;
@@ -86,10 +116,10 @@ export default function sessionSpool(pi: ExtensionAPI) {
 
   pi.on("session_shutdown", (() => {
     try {
-      if (timer) clearInterval(timer);
-      timer = null;
-      // Deliberately no network here: leftover segments are drained by the next session start.
-      uploader?.kick();
+      // Plan §4.6: no network here. The old code kicked the uploader, and because kick() defers with
+      // setImmediate the request landed *after* the handler, i.e. a shutdown that "sends nothing"
+      // still opened a PUT. Leftover segments are drained by the next session start.
+      teardown();
     } catch (err: any) {
       log(`shutdown: ${err?.message || err}`);
     }
@@ -113,11 +143,12 @@ export default function sessionSpool(pi: ExtensionAPI) {
       const lines = [
         `sink      ${cfg.enabled ? cfg.endpoint : "(disabled)"}`,
         `session   ${sessionId ?? "-"}`,
-        `segments  ${segments}  last cut ${lastFlushMs.toFixed(2)} ms`,
+        `segments  ${segments}  last cut ${lastFlushMs.toFixed(2)} ms  dropped ${dropped}`,
         s
-          ? `sent ${s.ok}/${s.attempts}  pending ${s.pending}  ${Math.round(s.bytes / 1024)} KiB  p50 ${s.p50?.toFixed(0) ?? "-"} ms  p95 ${s.p95?.toFixed(0) ?? "-"} ms`
+          ? `${uploader!.summary()}  p50 ${s.p50?.toFixed(0) ?? "-"} ms  p95 ${s.p95?.toFixed(0) ?? "-"} ms`
           : "uploader  not armed",
         s?.lastError ? `last err  ${s.lastError}` : "",
+        degraded ? `DEGRADED  spool cap dropped ${dropped} segment(s) (${Math.round(droppedBytes / 1024)} KiB) unsent` : "",
       ].filter(Boolean);
       ctx?.ui?.notify?.(lines.join("\n"), "info");
     },
