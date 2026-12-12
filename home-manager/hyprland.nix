@@ -196,6 +196,14 @@ in
         rm -f "$nwg_tmp"
       fi
     '';
+    # Hex refuses a config that resolves outside ~/.config/hex and doesn't watch symlinks, so a
+    # store link would never load; it gets a real copy, rewritten only when it differs.
+    activation.hexConfig = lib.hm.dag.entryAfter [ "writeBoundary" ] ''
+      hex_config=${lib.escapeShellArg "${config.xdg.configHome}/hex/hex.config.ts"}
+      if ! ${pkgs.diffutils}/bin/cmp -s ${../hex/hex.config.ts} "$hex_config"; then
+        run install -D -m644 ${../hex/hex.config.ts} "$hex_config"
+      fi
+    '';
   };
 
   programs.home-manager.enable = true;
@@ -209,7 +217,17 @@ in
     systemdTarget = "hyprland-session.target";
     model = "parakeet_unified_en";
     installModel = true;
-    settings.paste_with_shift = true;
+    settings = {
+      paste_with_shift = true;
+      # Casual starts sentences lowercase; the config's transformation then writes long pauses as
+      # semicolons. It runs after the style, so it sees Casual's text.
+      "labs.dictation_style" = true;
+      "labs.dictation_style_choice" = "casual";
+      "dictation_processing.default_mode" = {
+        name = "Global";
+        transformations = [ "pause-semicolons" ];
+      };
+    };
   };
 
   targets.genericLinux = {

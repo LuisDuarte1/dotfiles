@@ -229,6 +229,10 @@ you talk, so the text is ready when you let go.
   under `hex.service`), so Hex's Hold or double-tap mode applies, and a Ctrl
   still held is harmless because Hex pastes with Ctrl.
 - Hex pastes with Ctrl+Shift+V (`paste_with_shift`), so kitty pastes too.
+- Text comes out in Labs › Dictation style **Casual** (lowercase starts, "i"),
+  and `hex/hex.config.ts` turns a long pause, which the model writes as a full
+  stop, into a semicolon. Activation copies that file into `~/.config/hex`;
+  edit it in the repo, because Hex won't load a symlinked config.
 - Waybar shows `REC` while Hex records and `TXT` while it transcribes. Click
   it to open Hex's window. The tray icon has the rest: paste last, models,
   enable/disable, quit.
