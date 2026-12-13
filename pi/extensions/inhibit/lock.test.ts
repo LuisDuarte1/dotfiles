@@ -1,6 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { INITIAL_STATE, inhibitArgs, type LockAction, type LockEvent, type LockState, lockWhy, runningJobs, step } from "./lock.ts";
+import {
+	INITIAL_STATE,
+	inhibitArgs,
+	jobCount,
+	type LockAction,
+	type LockEvent,
+	type LockState,
+	lockWhy,
+	runningJobs,
+	step,
+	totalJobs,
+} from "./lock.ts";
 
 const TURN: LockEvent = { type: "turn_start" };
 const SETTLED: LockEvent = { type: "turn_settled" };
@@ -104,4 +115,13 @@ test("the lock names the session and why it is held", () => {
 
 test("the lock blocks idle, sleep and shutdown and lives as long as cat's stdin", () => {
 	assert.deepEqual(inhibitArgs("x"), ["--what=idle:sleep:shutdown", "--mode=block", "--who=pi", "--why=x", "cat"]);
+});
+
+test("jobCount accepts a named source with a finite count, and totalJobs adds the sources", () => {
+	assert.deepEqual(jobCount({ source: "codemode-defer", running: 2 }), { source: "codemode-defer", running: 2 });
+	for (const bad of [undefined, 3, { running: 1 }, { source: "x" }, { source: 1, running: 1 }, { source: "x", running: Number.NaN }]) {
+		assert.equal(jobCount(bad), undefined, JSON.stringify(bad));
+	}
+	assert.equal(totalJobs(new Map([["bg-do", 1], ["codemode-defer", 2]])), 3);
+	assert.equal(totalJobs(new Map()), 0);
 });

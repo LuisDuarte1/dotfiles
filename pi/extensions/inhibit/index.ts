@@ -1,6 +1,18 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { GRACE_MS, INITIAL_STATE, inhibitArgs, type LockEvent, type LockState, lockWhy, runningJobs, step } from "./lock.ts";
+import {
+	GRACE_MS,
+	INITIAL_STATE,
+	inhibitArgs,
+	JOBS_EVENT,
+	jobCount,
+	type LockEvent,
+	type LockState,
+	lockWhy,
+	runningJobs,
+	step,
+	totalJobs,
+} from "./lock.ts";
 
 // Only pi holds the write end of `cat`'s stdin, so the lock ends however pi exits, even on SIGKILL.
 // Its own session keeps a stray terminal SIGINT or SIGHUP from dropping the lock while pi lives.
@@ -73,9 +85,18 @@ export default function inhibit(pi: ExtensionAPI) {
 		}
 	};
 
+	const counts = new Map<string, number>();
+	const setJobs = (source: string, running: number) => {
+		counts.set(source, running);
+		send({ type: "jobs", running: totalJobs(counts) });
+	};
 	pi.events.on("bg-do:running", (data) => {
 		const running = runningJobs(data);
-		if (running !== undefined) send({ type: "jobs", running });
+		if (running !== undefined) setJobs("bg-do", running);
+	});
+	pi.events.on(JOBS_EVENT, (data) => {
+		const count = jobCount(data);
+		if (count) setJobs(count.source, count.running);
 	});
 
 	pi.on("session_start", (_event, c) => {

@@ -62,6 +62,23 @@ export function runningJobs(data: unknown): number | undefined {
 	return typeof data === "number" && Number.isFinite(data) ? Math.max(0, Math.floor(data)) : undefined;
 }
 
+// Extensions that run work outside a turn emit `jobs:running` with { source, running }; each
+// source reports its own total, so a repeated count never adds up twice.
+export const JOBS_EVENT = "jobs:running";
+
+export function jobCount(data: unknown): { source: string; running: number } | undefined {
+	if (!data || typeof data !== "object") return undefined;
+	const { source, running } = data as { source?: unknown; running?: unknown };
+	const count = runningJobs(running);
+	return typeof source === "string" && count !== undefined ? { source, running: count } : undefined;
+}
+
+export function totalJobs(counts: ReadonlyMap<string, number>): number {
+	let total = 0;
+	for (const running of counts.values()) total += running;
+	return total;
+}
+
 export function lockWhy(session: { name?: string; id: string; cwd: string }, state: LockState): string {
 	const reason = state.turn ? "agent turn" : `${state.jobs} background job${state.jobs === 1 ? "" : "s"}`;
 	return `${session.name || session.id.slice(0, 8)} (${session.cwd}): ${reason}`;
