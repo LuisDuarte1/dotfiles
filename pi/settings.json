@@ -7,6 +7,9 @@
   "defaultTools": [
     "+codemode"
   ],
+  "extensions": [
+    "-builtin:codemode"
+  ],
   "lastChangelogVersion": "0.78.1",
   "enabledModels": [
     "anthropic/claude-opus-5",
