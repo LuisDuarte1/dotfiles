@@ -10,6 +10,8 @@ const STATE_VERSION = 1;
 type Usage = NonNullable<Parameters<ExtensionAPI["appendUsage"]>[0]>["usage"];
 type Content = Exclude<Parameters<ExtensionAPI["sendMessage"]>[0]["content"], string>;
 
+export type JobStatus = "running" | "done" | "failed" | "cancelled";
+
 export interface Job {
 	id: string;
 	callId: string;
@@ -19,6 +21,11 @@ export interface Job {
 	controller: AbortController;
 	calls: CodemodeToolDetails["calls"];
 	usage?: Usage;
+	code?: string;
+	live?: { name: string; text: string };
+	status?: JobStatus;
+	endedAt?: number;
+	output?: string;
 }
 
 export interface Delivery {
@@ -29,7 +36,7 @@ export interface Delivery {
 }
 
 // /reload re-imports this module, so running scripts and the results that end while no
-// instance is live are kept process-wide and adopted by the next instance.
+// instance is live are kept process-wide and adopted by the next instance; it only gains fields.
 export interface DeferState {
 	version: number;
 	jobs: Map<string, Job>;
@@ -38,7 +45,10 @@ export interface DeferState {
 	listeners: Set<() => void>;
 	pi?: ExtensionAPI;
 	sessionId?: string;
+	finished?: Job[];
 }
+
+const MAX_FINISHED = 30;
 
 export function sharedState(): DeferState {
 	const slot = globalThis as { [STATE_KEY]?: DeferState };
@@ -55,20 +65,26 @@ export function canDefer(mode: ExtensionContext["mode"], env: NodeJS.ProcessEnv 
 	return env.PI_SUBAGENT_CHILD !== "1" && (mode === "tui" || mode === "rpc");
 }
 
-export function changed(state: DeferState): void {
+export function touched(state: DeferState): void {
 	for (const listener of state.listeners) listener();
+}
+
+export function changed(state: DeferState): void {
+	touched(state);
 	state.pi?.events.emit(JOBS_EVENT, { source: "codemode-defer", running: state.jobs.size });
 }
 
-export function createJob(state: DeferState, init: Pick<Job, "callId" | "sessionId" | "label">): Job {
-	const job: Job = { ...init, id: `cm-${state.nextId++}`, startedAt: Date.now(), controller: new AbortController(), calls: [] };
+export function createJob(state: DeferState, init: Pick<Job, "callId" | "sessionId" | "label" | "code">): Job {
+	const job: Job = { ...init, id: `cm-${state.nextId++}`, startedAt: Date.now(), controller: new AbortController(), calls: [], status: "running" };
 	state.jobs.set(job.id, job);
 	changed(state);
 	return job;
 }
 
-export function finish(state: DeferState, job: Job, delivery: Delivery): void {
+export function finish(state: DeferState, job: Job, delivery: Delivery, ended: Pick<Job, "status" | "output">): void {
+	Object.assign(job, ended, { endedAt: Date.now(), live: undefined });
 	state.jobs.delete(job.id);
+	state.finished = [job, ...(state.finished ?? []).filter((other) => other.sessionId === job.sessionId)].slice(0, MAX_FINISHED);
 	changed(state);
 	if (!state.pi) state.outbox.push(delivery);
 	else if (delivery.sessionId === state.sessionId) send(state.pi, delivery);
@@ -83,6 +99,7 @@ function send(pi: ExtensionAPI, delivery: Delivery): void {
 }
 
 export function attach(state: DeferState, pi: ExtensionAPI, sessionId: string): void {
+	if (sessionId !== state.sessionId) state.finished = [];
 	state.pi = pi;
 	state.sessionId = sessionId;
 	const pending = state.outbox.splice(0);

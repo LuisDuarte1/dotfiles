@@ -50,6 +50,7 @@ test("a deferred script returns at once, and its output arrives as a message tha
 		assert.match(text, /^Deferred script cm-\d+ finished:\nScript completed\nWall time [\d.]+ seconds\nOutput:\nhi$/);
 		assert.equal(details.callId, end.toolCallId);
 		assert.equal(details.failed, false);
+		assert.equal(details.code, 'const r = await tools.bash({ command: "sleep 1; echo hi" });\nreturn r.output.trim();', "kept for the inspector's history");
 		assert.deepEqual(details.calls.map((call: { name: string; status: string }) => `${call.name}:${call.status}`), ["bash:ok"]);
 		assert.match(reply, /^got: Deferred script cm-\d+ finished/);
 	} finally {
@@ -94,6 +95,7 @@ test("tools.jobs lists a deferred script and cancels it, killing its command", a
 		const { text, details } = await nextResult(session, 0);
 		assert.match(text, new RegExp(`^Deferred script ${id} failed:\\nScript failed`));
 		assert.equal(details.failed, true);
+		assert.equal(details.cancelled, true);
 		assert.ok(await until(() => !alive("sleep 47"), 5_000), "cancelling killed the command");
 	} finally {
 		await session.close();

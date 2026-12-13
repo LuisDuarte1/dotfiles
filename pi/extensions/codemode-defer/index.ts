@@ -25,9 +25,11 @@ import {
 	type Job,
 	RESULT_MESSAGE,
 	sharedState,
+	touched,
 } from "./jobs.ts";
 import { scriptLabel, takeDeferOption } from "./options.ts";
-import { elapsed, resultLines } from "./render.ts";
+import { JobsInspector } from "./inspector.ts";
+import { elapsed, resultLines, scriptOutput } from "./render.ts";
 import { JobsWidget } from "./widget.ts";
 
 const MAX_JOBS = 6;
@@ -60,6 +62,53 @@ function textOf(content: { type: string; text?: string }[]): string {
 	return content.map((part) => (part.type === "text" ? (part.text ?? "") : "")).join("");
 }
 
+// takeDeferOption leaves a bare `//` where the options line was; the inspector shows the script
+// as it would be written without it.
+function shownCode(code: string): string {
+	return code.startsWith("//\n") ? code.slice(3) : code;
+}
+
+// Scripts from before a restart survive only as their result messages on this branch, which
+// forks and /tree carry along exactly like the rest of the conversation.
+function pastJobs(ctx: ExtensionContext): Job[] {
+	const jobs: Job[] = [];
+	for (const entry of ctx.sessionManager.getBranch()) {
+		if (entry.type !== "custom_message" || entry.customType !== RESULT_MESSAGE) continue;
+		const details = entry.details as ResultDetails | undefined;
+		if (!details?.callId) continue;
+		const endedAt = Date.parse(entry.timestamp);
+		const text = typeof entry.content === "string" ? entry.content : textOf(entry.content);
+		jobs.push({
+			id: details.id,
+			callId: details.callId,
+			sessionId: ctx.sessionManager.getSessionId(),
+			label: details.label,
+			startedAt: endedAt - details.durationMs,
+			endedAt,
+			controller: new AbortController(),
+			calls: details.calls ?? [],
+			code: details.code,
+			status: details.cancelled ? "cancelled" : details.failed ? "failed" : "done",
+			output: scriptOutput(text),
+		});
+	}
+	return jobs.reverse();
+}
+
+// The message details render the result in the transcript, and after a restart they are all
+// that is left of the script, so the inspector rebuilds its history of earlier scripts from them.
+interface ResultDetails {
+	id: string;
+	callId: string;
+	label: string;
+	failed: boolean;
+	cancelled?: boolean;
+	durationMs: number;
+	calls: CodemodeToolDetails["calls"];
+	code?: string;
+	fullOutputPath?: string;
+}
+
 function resultDelivery(job: Job, result: CodemodeResult): Delivery {
 	const failed = result.isError === true;
 	return {
@@ -70,10 +119,12 @@ function resultDelivery(job: Job, result: CodemodeResult): Delivery {
 			callId: job.callId,
 			label: job.label,
 			failed,
+			cancelled: job.controller.signal.aborted,
 			durationMs: Date.now() - job.startedAt,
 			calls: result.details?.calls ?? job.calls,
+			code: job.code,
 			fullOutputPath: result.details?.fullOutputPath,
-		},
+		} satisfies ResultDetails,
 		usage: addUsage(result.usage, job.usage),
 	};
 }
@@ -83,7 +134,16 @@ function errorDelivery(job: Job, error: unknown): Delivery {
 	return {
 		sessionId: job.sessionId,
 		content: [{ type: "text", text: `Deferred script ${job.id} failed: ${message}` }],
-		details: { id: job.id, callId: job.callId, label: job.label, failed: true, durationMs: Date.now() - job.startedAt, calls: job.calls },
+		details: {
+			id: job.id,
+			callId: job.callId,
+			label: job.label,
+			failed: true,
+			cancelled: job.controller.signal.aborted,
+			durationMs: Date.now() - job.startedAt,
+			calls: job.calls,
+			code: job.code,
+		} satisfies ResultDetails,
 		usage: job.usage,
 	};
 }
@@ -104,12 +164,12 @@ function withDefer(definition: CodemodeDefinition, state: DeferState): CodemodeD
 			if (state.jobs.size >= MAX_JOBS) {
 				throw new Error(`At most ${MAX_JOBS} deferred scripts run at once; wait for one's result or cancel one with tools.jobs({ cancel: id }).`);
 			}
-			const job = createJob(state, { callId: toolCallId, sessionId: ctx.sessionManager.getSessionId(), label: scriptLabel(code) });
+			const job = createJob(state, { callId: toolCallId, sessionId: ctx.sessionManager.getSessionId(), label: scriptLabel(code), code: shownCode(code) });
 			// The script outlives this call, its turn and a /reload, so it runs on the job's own signal:
 			// Esc no longer reaches it, and tools.jobs({ cancel }) or the end of the session stop it.
 			const update = (partial: CodemodeResult) => {
 				job.calls = partial.details?.calls ?? job.calls;
-				changed(state);
+				touched(state);
 			};
 			const work = Promise.resolve()
 				.then(() => definition.execute(toolCallId, input, job.controller.signal, update, ctx))
@@ -117,7 +177,11 @@ function withDefer(definition: CodemodeDefinition, state: DeferState): CodemodeD
 					(result) => resultDelivery(job, result),
 					(error) => errorDelivery(job, error),
 				);
-			void work.then((delivery) => finish(state, job, delivery));
+			void work.then((delivery) => {
+				const { failed, cancelled } = delivery.details as ResultDetails;
+				const status = cancelled ? "cancelled" : failed ? "failed" : "done";
+				finish(state, job, delivery, { status, output: scriptOutput(textOf(delivery.content)) });
+			});
 			return {
 				content: [
 					{
@@ -185,26 +249,55 @@ export default function codemodeDefer(pi: ExtensionAPI) {
 		return new Text(resultLines(message.details, text, options.expanded, theme, options.keyHint("app.tools.expand", "to expand")).join("\n"), 0, 0);
 	});
 
-	pi.registerCommand("jobs", {
-		description: "List deferred codemode scripts, or stop one: /jobs cancel <id>",
-		getArgumentCompletions: (prefix) => {
-			const items = [...state.jobs.values()]
-				.map((job) => ({ value: `cancel ${job.id}`, label: `cancel ${job.id}`, description: job.label }))
-				.filter((item) => item.value.startsWith(prefix.trim()));
-			return items.length > 0 ? items : null;
-		},
-		handler: async (args, ctx: ExtensionContext) => {
-			const id = /^cancel\s+(\S+)$/.exec(args.trim())?.[1];
-			if (id) {
-				const job = state.jobs.get(id);
-				if (!job) return ctx.ui.notify(`No running deferred script ${id}.`, "warning");
-				job.controller.abort(new Error("cancelled with /jobs"));
-				return ctx.ui.notify(`Cancelling ${id}; its partial output arrives as a message.`, "info");
-			}
+	let inspectorOpen = false;
+	const openInspector = async (ctx: ExtensionContext, initialId?: string) => {
+		if (ctx.mode !== "tui") {
 			const now = Date.now();
 			const lines = [...state.jobs.values()].map((job) => `${job.id} · ${elapsed(job, now)} · ${job.label}`);
-			ctx.ui.notify(lines.join("\n") || "No deferred scripts are running.", "info");
+			if (ctx.hasUI) ctx.ui.notify(lines.join("\n") || "No deferred scripts are running.", "info");
+			return;
+		}
+		if (inspectorOpen) return;
+		inspectorOpen = true;
+		try {
+			const past = pastJobs(ctx);
+			const cancel = (job: Job) => job.controller.abort(new Error("cancelled from the jobs inspector"));
+			await ctx.ui.custom<void>(
+				(tui, theme, _keybindings, done) => new JobsInspector({ tui, theme, state, pastJobs: past, initialId, cancel, done: () => done() }),
+				{ overlay: true, overlayOptions: { width: "90%", maxHeight: "85%", anchor: "center" } },
+			);
+		} finally {
+			inspectorOpen = false;
+		}
+	};
+
+	pi.registerCommand("jobs", {
+		description: "Inspect deferred codemode scripts (optionally jump to cm-N)",
+		getArgumentCompletions: (prefix) => {
+			const jobs = [...state.jobs.values(), ...(state.finished ?? [])];
+			const items = jobs
+				.filter((job) => job.id.startsWith(prefix.trim()))
+				.map((job) => ({ value: job.id, label: job.id, description: `[${job.status ?? "running"}] ${job.label}` }));
+			return items.length > 0 ? items : null;
 		},
+		handler: async (args, ctx) => {
+			const ref = args.trim();
+			return openInspector(ctx, /^\d+$/.test(ref) ? `cm-${ref}` : ref || undefined);
+		},
+	});
+	pi.registerShortcut("alt+p", {
+		description: "Inspect deferred codemode scripts",
+		handler: async (ctx) => openInspector(ctx),
+	});
+
+	// The inspector shows what the call a script waits on has printed so far; a nested call's
+	// partial result reaches no one else once the script's own call has returned.
+	const jobOf = (toolCallId: string) => [...state.jobs.values()].find((job) => toolCallId.startsWith(`${job.callId}/`));
+	pi.on("tool_execution_update", (event) => {
+		const job = event.parentToolCallId ? jobOf(event.toolCallId) : undefined;
+		if (!job || !Array.isArray(event.partialResult?.content)) return;
+		job.live = { name: event.toolName, text: textOf(event.partialResult.content) };
+		touched(state);
 	});
 
 	// A nested call's usage is added to its calling tool's result, which a deferred script has
@@ -219,6 +312,9 @@ export default function codemodeDefer(pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		widget.bind(ctx);
 		attach(state, pi, ctx.sessionManager.getSessionId());
+		// Ids restart with the process, so a resumed session would hand out cm-1 again next to
+		// the earlier cm-1 the model and the inspector still see; continue after the highest.
+		for (const job of pastJobs(ctx)) state.nextId = Math.max(state.nextId, Number(/^cm-(\d+)$/.exec(job.id)?.[1] ?? 0) + 1);
 	});
 	pi.on("session_shutdown", (event) => {
 		detach(state, (event as { reason?: string }).reason);
