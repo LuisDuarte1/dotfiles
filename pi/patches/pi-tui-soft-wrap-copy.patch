@@ -3,7 +3,7 @@ Rejoin soft-wrapped rows when copying a fullscreen selection.
 Selection copy turns every rendered row into a hard newline, so a URL or command wrapped by a
 narrow window pastes in broken pieces. Upstream declined it (earendil-works/pi#8019, #11660).
 wrapTextWithAnsi() now tags each continuation row with a zero-width APC holding the whitespace
-the wrap dropped; copy glues tagged rows back on, and applyLineResets() strips the tag before output.
+the wrap dropped; copy glues tagged rows back on, and prepareTextLine() strips the tag before output.
 
 --- a/dist/components/markdown.js
 +++ b/dist/components/markdown.js
@@ -16,7 +16,7 @@ the wrap dropped; copy glues tagged rows back on, and applyLineResets() strips t
  const STRICT_STRIKETHROUGH_REGEX = /^(~~)(?=[^\s~])((?:\\.|[^\\])*?(?:\\.|[^\s~\\]))\1(?=[^~]|$)/;
  class MarkdownTokenizer extends Tokenizer {
      url(src) {
-@@ -782,7 +782,7 @@
+@@ -874,7 +874,7 @@
       * consistently with the rest of the renderer.
       */
      wrapCellText(text, maxWidth, stylePrefix = "") {
@@ -36,7 +36,7 @@ the wrap dropped; copy glues tagged rows back on, and applyLineResets() strips t
  import { WheelScrollAccelerator } from "./wheel-scroll.js";
  const ENTER_ALT_SCREEN = "\x1b[?1049h";
  const EXIT_ALT_SCREEN = "\x1b[?1049l";
-@@ -1229,7 +1229,13 @@
+@@ -1236,7 +1236,13 @@
          for (let row = selection.start.row; row <= selection.end.row; row++) {
              const line = sourceLines[row] ?? "";
              const columns = this.getSelectionColumns(line, row, selection);
@@ -62,15 +62,15 @@ the wrap dropped; copy glues tagged rows back on, and applyLineResets() strips t
  /**
   * Dispatch an event to a component and retain the exact target and coordinate
   * transform. Containers use this when forwarding events to nested children.
-@@ -1142,7 +1142,7 @@
-             const line = lines[i];
-             if (!isImageLine(line)) {
-                 // Cursor markers are internal render metadata and must never reach terminal output.
--                lines[i] = normalizeTerminalOutput(line.replaceAll(CURSOR_MARKER, "")) + reset;
-+                lines[i] = normalizeTerminalOutput(stripSoftWrapMarkers(line.replaceAll(CURSOR_MARKER, ""))) + reset;
-             }
-         }
-         return lines;
+@@ -1148,7 +1148,7 @@
+      */
+     prepareTextLine(line) {
+         // Cursor markers are internal render metadata and must never reach terminal output.
+-        return normalizeTerminalOutput(line.includes(CURSOR_MARKER) ? line.replaceAll(CURSOR_MARKER, "") : line);
++        return normalizeTerminalOutput(stripSoftWrapMarkers(line.includes(CURSOR_MARKER) ? line.replaceAll(CURSOR_MARKER, "") : line));
+     }
+     compositeLineAt(baseLine, overlayLine, startCol, overlayWidth, totalWidth) {
+         return compositeTuiLine(baseLine, overlayLine, startCol, overlayWidth, totalWidth);
 --- a/dist/utils.js
 +++ b/dist/utils.js
 @@ -1057,7 +1057,43 @@
@@ -81,7 +81,7 @@ the wrap dropped; copy glues tagged rows back on, and applyLineResets() strips t
 +    return wrapped.length > 0 ? markSoftWraps(line, wrapped.map((line) => line.trimEnd())) : [""];
 +}
 +// Zero-width APC carrying the whitespace a soft wrap dropped, so selection copy can rejoin the rows;
-+// applyLineResets() strips it before output, like CURSOR_MARKER.
++// prepareTextLine() strips it before output, like CURSOR_MARKER.
 +export const SOFT_WRAP_MARKER = "\x1b_pi:w;";
 +const SOFT_WRAP_MARKER_REGEX = /\x1b_pi:w;[^\x07]*\x07/g;
 +const WHITESPACE_CHAR_REGEX = /\s/;

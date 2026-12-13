@@ -14,11 +14,11 @@
 # `pi-update` (or do it manually) when bumping `version`.
 { lib, buildNpmPackage, runCommand, fetchurl, nodejs, makeWrapper }:
 let
-  version = "1.9.1";
+  version = "1.10.0";
 
   tarball = fetchurl {
     url = "https://registry.npmjs.org/@earendil-works/pi-coding-agent/-/pi-coding-agent-${version}.tgz";
-    hash = "sha256-NfjcybmzPN3jQR+izoBoqZFCF6NEWl+7M9gl5o5POqQ=";
+    hash = "sha256-qLbw4FqjDYagEVH66hpVcbiUeD+0wq78GBAFoRnyp/Q=";
   };
 
   # Stage the unpacked tarball with the committed lockfile alongside it so
@@ -37,7 +37,7 @@ buildNpmPackage {
   pname = "pi-coding-agent";
   inherit version src;
 
-  npmDepsHash = "sha256-IN0AWBlFFZsvLnL57gFdkvI+ghHRA2+MNc6CbR7/f0Y=";
+  npmDepsHash = "sha256-7KtGWGd3/i9CmK2WJs22Krn6NNbjUEx5Qvm4sVFpGUo=";
 
   # Tarball ships dist/ already; nothing to compile.
   dontNpmBuild = true;
