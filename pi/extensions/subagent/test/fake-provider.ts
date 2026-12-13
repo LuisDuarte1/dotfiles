@@ -113,6 +113,7 @@ export default function (pi: ExtensionAPI) {
 			if (m.id === "parent") {
 				const lastUser = messages.findLastIndex((x) => x.role === "user");
 				const prompt = textOf(messages[lastUser]);
+				if (prompt.startsWith("Deferred subagent")) return reply(m, [{ type: "text", text: `parent got: ${prompt}` }]);
 				const answered = messages.slice(lastUser).filter((x) => x.role === "toolResult").map(textOf);
 				if (answered.length > 0) return reply(m, [{ type: "text", text: `parent saw: ${answered.at(-1)}` }]);
 				const agent = /AGENT=(\S+)/.exec(prompt)?.[1] ?? "tester";
@@ -121,7 +122,12 @@ export default function (pi: ExtensionAPI) {
 				const context = prompt.includes("BIG") ? "x".repeat(200_000) : undefined;
 				const via = /VIA=(\w+):(\S+)/.exec(prompt);
 				const subtask = prompt.replace(/^delegate\s*/, "").replace(/\s*(NAME|VIA)=\S+\s*/g, " ").trim();
-				const base = { ...(agent === "-" ? {} : { agent }), ...(name ? { name } : {}), ...(via ? { [via[1]]: JSON.parse(via[2]) } : {}) };
+				const base = {
+					...(agent === "-" ? {} : { agent }),
+					...(name ? { name } : {}),
+					...(via ? { [via[1]]: JSON.parse(via[2]) } : {}),
+					...(prompt.includes("DEFER") ? { defer: true } : {}),
+				};
 				if (prompt.includes("SCRIPT")) {
 					const args = { ...base, task: subtask.replace(/\s*SCRIPT\s*/, " ").trim() };
 					return reply(m, [call("codemode", { code: `return await tools.subagent(${JSON.stringify(args)});` })]);

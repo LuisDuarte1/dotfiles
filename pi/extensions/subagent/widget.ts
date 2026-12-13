@@ -13,10 +13,11 @@ export class SubagentWidget {
 	private tui: TUI | undefined;
 	private shown = false;
 	private ticker: ReturnType<typeof setInterval> | undefined;
+	private readonly unsubscribe: () => void;
 
 	constructor(registry: RunRegistry) {
 		this.registry = registry;
-		registry.subscribe(() => this.sync());
+		this.unsubscribe = registry.subscribe(() => this.sync());
 	}
 
 	bind(ctx: ExtensionContext): void {
@@ -24,6 +25,7 @@ export class SubagentWidget {
 	}
 
 	dispose(): void {
+		this.unsubscribe(); // a reload hands the registry to the next instance's widget
 		this.hide();
 		this.ui = undefined;
 	}

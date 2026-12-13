@@ -34,3 +34,12 @@ test("findThread continues a name whose earlier run came from a script", () => {
 	assert.deepEqual(findThread(branch, "scout"), { sessionFile: "/s1", agent: "tester", model: "m", prompts: 1, transport: undefined });
 	assert.equal(findThread(branch, "nobody"), undefined);
 });
+
+test("a deferred call's result message replaces the running tool result its call returned", () => {
+	const result = { type: "custom_message", customType: "subagent-result", timestamp: "2", details: { callId: "d", status: "done" } };
+	const branch = [toolResult("d", { status: "running" }, "1"), result as unknown as Branch[number]];
+	assert.deepEqual(
+		runRecords<{ status: string }>(branch).map((r) => [r.callId, r.details.status, r.timestamp]),
+		[["d", "done", "2"]],
+	);
+});

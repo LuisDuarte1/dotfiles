@@ -33,7 +33,7 @@ export interface TransportRegistry {
 	register(transport: SubagentTransport): void;
 }
 
-const RESERVED = new Set(["task", "agent", "model", "context"]);
+const RESERVED = new Set(["task", "agent", "model", "context", "defer"]);
 
 export function collectTransports(events: { emit(channel: string, data: unknown): void }): SubagentTransport[] {
 	const transports: SubagentTransport[] = [];

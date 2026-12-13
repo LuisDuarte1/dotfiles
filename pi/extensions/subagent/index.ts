@@ -18,9 +18,9 @@ import { Container, Markdown, Spacer, Text, truncateToWidth, wrapTextWithAnsi } 
 import { type TProperties, Type } from "typebox";
 import { type AgentConfig, discoverAgents } from "./agents.ts";
 import { loadConfig, resolveSubagentModel } from "./config.ts";
+import { attach, canDefer, type Delivery, detach, RESULT_MESSAGE, type SubagentState, sharedState, track } from "./defer.ts";
 import { forwardDialog } from "./dialogs.ts";
 import { SubagentInspector } from "./inspector.ts";
-import { RunRegistry } from "./registry.ts";
 import { COMPACT, Lines, runHeader, statusIcon, transcriptLines } from "./render.ts";
 import {
 	createRun,
@@ -37,7 +37,6 @@ import {
 	shortModel,
 } from "./run.ts";
 import { runChild } from "./runner.ts";
-import { Slots } from "./slots.ts";
 import { findThread, NAME_PATTERN, RUN_ENTRY, runRecords, type ThreadDetails, threadFooter, type TransportRef } from "./threads.ts";
 import { collectTransports, type SubagentTransport } from "./transport.ts";
 import { SubagentWidget } from "./widget.ts";
@@ -50,7 +49,6 @@ const LIVE_TRANSCRIPT_LINES = 30;
 // Each local subagent is a whole pi process plus its MCP servers: an unbounded fan-out of 146
 // exhausted RAM and swap and froze the machine. Remote ones cost nothing here, so only local queue.
 const MAX_LOCAL_RUNS = 30;
-const localSlots = new Slots(MAX_LOCAL_RUNS);
 
 interface SubagentDetails {
 	runId?: number;
@@ -69,6 +67,8 @@ interface SubagentDetails {
 	steers?: string[];
 	thread?: ThreadDetails;
 	transport?: TransportRef;
+	deferred?: boolean;
+	callId?: string;
 }
 
 function detailsFor(
@@ -145,6 +145,16 @@ function statsLine(details: SubagentDetails, theme: Theme): string {
 	return parts.length > 0 ? theme.fg("muted", ` · ${parts.join(" · ")}`) : "";
 }
 
+// A deferred result arrives as a message, not a tool result, so its cost would not reach the
+// session totals unless it is recorded on its own.
+function usageRecord(run: RunState): Delivery["usage"] {
+	if (!run.usage.totalTokens && !run.usage.cost.total) return undefined;
+	const separator = run.model?.indexOf("/") ?? -1;
+	const provider = run.model && separator > 0 ? run.model.slice(0, separator) : "unknown";
+	const model = run.model && separator > 0 ? run.model.slice(separator + 1) : (run.model ?? "unknown");
+	return { kind: "subagent", provider, model, usage: run.usage, note: `#${run.id}${run.name ? ` @${run.name}` : ""}` };
+}
+
 function renderLive(run: RunState, expanded: boolean, theme: Theme) {
 	return new Lines((width) => {
 		const lines = [truncateToWidth(runHeader(run, theme), width)];
@@ -162,6 +172,7 @@ interface SubagentParams {
 	agent?: string;
 	model?: string;
 	context?: string;
+	defer?: boolean;
 	[transport: string]: unknown;
 }
 
@@ -192,12 +203,19 @@ function subagentParameters(transports: SubagentTransport[]) {
 					"Optional context (file paths, prior findings, constraints) to forward so the subagent can act without re-discovering them.",
 			}),
 		),
+		defer: Type.Optional(
+			Type.Boolean({
+				description:
+					"Run in the background: the call returns at once, and the result arrives later as a message that starts a new turn if yours has ended. Use it when you have other work meanwhile.",
+			}),
+		),
 	};
 	for (const transport of transports) properties[transport.param] = Type.Optional(transport.schema);
 	return Type.Object(properties);
 }
 
-function createSubagentTool(pi: ExtensionAPI, registry: RunRegistry, widget: SubagentWidget, transports: SubagentTransport[]) {
+function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: SubagentWidget, transports: SubagentTransport[]) {
+	const { registry, slots } = state;
 	return defineTool({
 		name: "subagent",
 		label: "Subagent",
@@ -211,6 +229,7 @@ function createSubagentTool(pi: ExtensionAPI, registry: RunRegistry, widget: Sub
 			"The subagent cannot see this session's history, so pass any relevant facts, paths, or prior findings via `context`.",
 			"Pass `name` to keep a subagent for follow-ups: a later call with the same name resumes it with everything it already saw and found.",
 			"Names belong to this session; a named subagent runs one task at a time.",
+			"Pass `defer: true` to keep working while it runs: its result arrives as a message, and if you have nothing else to do, end your turn instead of waiting.",
 			`At most ${MAX_LOCAL_RUNS} local subagents run at once; further calls wait for a free slot.`,
 		].join(" "),
 		promptSnippet: "Spawn an isolated subagent for a focused subtask; returns only its final text.",
@@ -291,98 +310,137 @@ function createSubagentTool(pi: ExtensionAPI, registry: RunRegistry, widget: Sub
 				context: params.context,
 			});
 
-			const sessionDir = path.resolve(SESSIONS_ROOT, ctx.sessionManager.getSessionId());
+			const sessionId = ctx.sessionManager.getSessionId();
+			const sessionDir = path.resolve(SESSIONS_ROOT, sessionId);
 			const thread: ThreadDetails | undefined =
 				name === undefined ? undefined : { name, agent: agent?.name, prompt: prior && priorFile ? prior.prompts + 1 : 1 };
+			const details = () => detailsFor(run, agent?.source, thread, transportRef);
+			const deferred = params.defer === true && canDefer(ctx.mode);
+			const { cwd, hasUI } = ctx; // a deferred run can outlive this ctx through a /reload
+			// A deferred run outlives this call and its turn, so Esc no longer reaches it; it is
+			// stopped from /subagents, and ends with the session instead.
+			const controller = deferred ? new AbortController() : undefined;
+			const runSignal = controller?.signal ?? signal;
+			const report = deferred ? undefined : onUpdate;
 
 			let lastProgress = 0;
 			const progress = (force = false) => {
 				const now = Date.now();
-				if (run.status !== "running" || (!force && now - lastProgress < PROGRESS_INTERVAL_MS)) return;
+				if (!report || run.status !== "running" || (!force && now - lastProgress < PROGRESS_INTERVAL_MS)) return;
 				lastProgress = now;
-				onUpdate?.({
-					content: [{ type: "text", text: lastText(run.lastAssistant) || "(running...)" }],
-					details: detailsFor(run, agent?.source, thread, transportRef),
-				});
+				report({ content: [{ type: "text", text: lastText(run.lastAssistant) || "(running...)" }], details: details() });
 			};
-			const ticker = setInterval(() => progress(true), 1000);
-			ticker.unref?.();
-			progress(true);
 
-			const args = ["--mode", "rpc", "--session-dir", sessionDir];
-			if (subagentModel) args.push("--model", subagentModel);
-			if (agent?.thinking) args.push("--thinking", agent.thinking);
-			if (agent?.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+			const work = async (): Promise<AgentToolResult<SubagentDetails>> => {
+				const ticker = report ? setInterval(() => progress(true), 1000) : undefined;
+				ticker?.unref?.();
+				progress(true);
 
-			let tmp: { dir: string; filePath: string } | undefined;
-			let release: (() => void) | undefined;
-			try {
-				if (thread && priorFile) thread.after = await readLastEntryId(priorFile);
-				if (!priorFile) {
-					args.push("--name", `subagent: ${name ? `${name}: ` : ""}${oneLine(params.task, 60)}`);
-				} else if (path.dirname(priorFile) === sessionDir) {
-					args.push("--session", priorFile);
-					const now = new Date();
-					await fs.promises.utimes(sessionDir, now, now).catch(() => {}); // appending does not bump the dir mtime pruning reads
-				} else {
-					args.push("--fork", priorFile); // inherited from a forked parent: copy, never share
-				}
-				if (agent?.systemPrompt.trim()) {
-					tmp = await writeTempPrompt(agent.name, agent.systemPrompt);
-					args.push("--append-system-prompt", tmp.filePath);
-				}
-				const prompt = params.context
-					? `Context from parent agent:\n${params.context}\n\nTask:\n${params.task}`
-					: params.task;
-				if (!transport) {
-					if (localSlots.full) {
-						run.activity = `queued behind ${MAX_LOCAL_RUNS} running subagents`;
-						registry.changed();
+				const args = ["--mode", "rpc", "--session-dir", sessionDir];
+				if (subagentModel) args.push("--model", subagentModel);
+				if (agent?.thinking) args.push("--thinking", agent.thinking);
+				if (agent?.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+
+				let tmp: { dir: string; filePath: string } | undefined;
+				let release: (() => void) | undefined;
+				try {
+					if (thread && priorFile) thread.after = await readLastEntryId(priorFile);
+					if (!priorFile) {
+						args.push("--name", `subagent: ${name ? `${name}: ` : ""}${oneLine(params.task, 60)}`);
+					} else if (path.dirname(priorFile) === sessionDir) {
+						args.push("--session", priorFile);
+						const now = new Date();
+						await fs.promises.utimes(sessionDir, now, now).catch(() => {}); // appending does not bump the dir mtime pruning reads
+					} else {
+						args.push("--fork", priorFile); // inherited from a forked parent: copy, never share
 					}
-					release = await localSlots.acquire(signal).catch((error) => {
-						run.status = "aborted";
-						throw error;
+					if (agent?.systemPrompt.trim()) {
+						tmp = await writeTempPrompt(agent.name, agent.systemPrompt);
+						args.push("--append-system-prompt", tmp.filePath);
+					}
+					const prompt = params.context
+						? `Context from parent agent:\n${params.context}\n\nTask:\n${params.task}`
+						: params.task;
+					if (!transport) {
+						if (slots.full) {
+							run.activity = `queued behind ${MAX_LOCAL_RUNS} running subagents`;
+							registry.changed();
+						}
+						release = await slots.acquire(runSignal).catch((error) => {
+							run.status = "aborted";
+							throw error;
+						});
+						run.activity = "starting";
+					}
+					const invocation = getPiInvocation(args);
+					const spec = { model: subagentModel, thinking: agent?.thinking, tools: agent?.tools, systemPrompt: agent?.systemPrompt };
+					await runChild({
+						run,
+						createChild: transport ? (o) => transport.createChild(o, transportValue, spec) : undefined,
+						durable: transport?.durable === true,
+						command: invocation.command,
+						args: invocation.args,
+						cwd,
+						prompt,
+						signal: runSignal,
+						onChange: () => {
+							registry.changed();
+							progress();
+						},
+						onControls: (controls) => (controls ? registry.attach(run.id, controls) : registry.detach(run.id)),
+						forwardDialog: hasUI ? (request) => forwardDialog(state.ctx ?? ctx, run, request, runSignal) : undefined,
 					});
-					run.activity = "starting";
+				} finally {
+					release?.();
+					if (ticker) clearInterval(ticker);
+					if (run.status === "running") run.status = "error"; // a throw must not leave the name busy
+					registry.finish(run);
+					// Pi gives nested calls the id "<parent>/<n>", and only those lack a tool result
+					// in the transcript, so only they need the entry that keeps their thread.
+					if (toolCallId.includes("/")) (state.pi ?? pi).appendEntry(RUN_ENTRY, { callId: toolCallId, details: details() });
+					if (tmp) await fs.promises.rm(tmp.dir, { recursive: true, force: true }).catch(() => {});
 				}
-				const invocation = getPiInvocation(args);
-				const spec = { model: subagentModel, thinking: agent?.thinking, tools: agent?.tools, systemPrompt: agent?.systemPrompt };
-				await runChild({
-					run,
-					createChild: transport ? (o) => transport.createChild(o, transportValue, spec) : undefined,
-					durable: transport?.durable === true,
-					command: invocation.command,
-					args: invocation.args,
-					cwd: ctx.cwd,
-					prompt,
-					signal,
-					onChange: () => {
-						registry.changed();
-						progress();
-					},
-					onControls: (controls) => (controls ? registry.attach(run.id, controls) : registry.detach(run.id)),
-					forwardDialog: ctx.hasUI ? (request) => forwardDialog(ctx, run, request, signal) : undefined,
-				});
-			} finally {
-				release?.();
-				clearInterval(ticker);
-				if (run.status === "running") run.status = "error"; // a throw must not leave the name busy
-				registry.finish(run);
-				// Pi gives nested calls the id "<parent>/<n>", and only those lack a tool result
-				// in the transcript, so only they need the entry that keeps their thread.
-				if (toolCallId.includes("/")) pi.appendEntry(RUN_ENTRY, { callId: toolCallId, details: detailsFor(run, agent?.source, thread, transportRef) });
-				if (tmp) await fs.promises.rm(tmp.dir, { recursive: true, force: true }).catch(() => {});
+
+				const footers = [
+					thread ? threadFooter(thread, prior !== undefined && !priorFile) : undefined,
+					transport?.describe ? `[${transport.param} · ${transport.describe(transportValue)}]` : undefined,
+				].filter((line) => line !== undefined);
+				const footer = footers.length > 0 ? `\n\n${footers.join("\n")}` : "";
+				return { content: [{ type: "text", text: resultText(run) + footer }], details: details(), usage: run.usage };
+			};
+
+			if (!controller) {
+				const result = await work();
+				if (params.defer !== true) return result;
+				const text = result.content[0]?.type === "text" ? result.content[0].text : "";
+				const note = "\n\n[ran inline: subagent children and print mode cannot receive deferred results]";
+				return { ...result, content: [{ type: "text", text: text + note }] };
 			}
 
-			const footers = [
-				thread ? threadFooter(thread, prior !== undefined && !priorFile) : undefined,
-				transport?.describe ? `[${transport.param} · ${transport.describe(transportValue)}]` : undefined,
-			].filter((line) => line !== undefined);
-			const footer = footers.length > 0 ? `\n\n${footers.join("\n")}` : "";
+			const ref = runRefLabel(run);
+			const delivery = work().then(
+				(result): Delivery => ({
+					sessionId,
+					content: `Deferred subagent ${ref} finished (${run.status}):\n\n${result.content[0]?.type === "text" ? result.content[0].text : ""}`,
+					details: { ...result.details, deferred: true, callId: toolCallId },
+					usage: usageRecord(run),
+				}),
+				(error): Delivery => ({
+					sessionId,
+					content: `Deferred subagent ${ref} failed: ${error instanceof Error ? error.message : String(error)}`,
+					details: { ...details(), deferred: true, callId: toolCallId },
+					usage: usageRecord(run),
+				}),
+			);
+			track(state, sessionId, controller, delivery);
 			return {
-				content: [{ type: "text", text: resultText(run) + footer }],
-				details: detailsFor(run, agent?.source, thread, transportRef),
-				usage: run.usage,
+				content: [
+					{
+						type: "text",
+						text: `Deferred as subagent ${ref}: its result arrives as a message when it ends, and starts a new turn if yours has ended. Continue with other work, or end your turn if there is none.`,
+					},
+				],
+				details: { ...details(), deferred: true, callId: toolCallId },
 			};
 		},
 
@@ -400,47 +458,52 @@ function createSubagentTool(pi: ExtensionAPI, registry: RunRegistry, widget: Sub
 
 		renderResult(result, { expanded, isPartial }, theme) {
 			const detail = result.details as SubagentDetails | undefined;
-			const live = isPartial && detail?.runId !== undefined ? registry.get(detail.runId) : undefined;
+			const run = detail?.runId !== undefined ? registry.get(detail.runId) : undefined;
+			// Run ids restart with the process, so after a restart run #1 may be another call's run;
+			// a deferred call only owns the run that carries its call id.
+			const live = run && (isPartial || (detail?.deferred && run.callId === detail.callId)) ? run : undefined;
 			if (live?.status === "running") return renderLive(live, expanded, theme);
-
-			const status: RunStatus = detail?.status ?? (isPartial ? "running" : "done");
-			const nameLabel = detail?.thread ? ` ${theme.fg("accent", `@${detail.thread.name}`)}` : "";
-			const agentLabel = detail?.agent
-				? `${nameLabel} ${theme.fg("accent", detail.agent)}${theme.fg("muted", detail.agentSource ? ` (${detail.agentSource})` : "")}`
-				: nameLabel;
-			const header = `${statusIcon(status, theme)} ${theme.fg("toolTitle", theme.bold("subagent"))}${agentLabel} ${theme.fg("muted", `[${status}]`)}${detail ? statsLine(detail, theme) : ""}`;
 			const text = result.content[0]?.type === "text" ? result.content[0].text : "";
-
-			if (!expanded) {
-				const preview = text.split("\n").slice(0, 3).join("\n");
-				const body = preview.trim() || (status === "running" ? "(running...)" : "(no output)");
-				return new Text(`${header}\n${theme.fg("toolOutput", body)}`, 0, 0);
-			}
-
-			const container = new Container();
-			container.addChild(new Text(header, 0, 0));
-			if (detail?.task) {
-				container.addChild(new Spacer(1));
-				container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", detail.task), 0, 0));
-			}
-			if (detail?.context) {
-				container.addChild(new Spacer(1));
-				container.addChild(new Text(theme.fg("muted", "Context:"), 0, 0));
-				container.addChild(new Text(theme.fg("dim", detail.context), 0, 0));
-			}
-			if (text.trim()) {
-				container.addChild(new Spacer(1));
-				container.addChild(new Markdown(text.trim(), 0, 0, getMarkdownTheme()));
-			}
-			if (detail?.sessionFile) {
-				container.addChild(new Spacer(1));
-				container.addChild(
-					new Text(theme.fg("muted", "Session: ") + theme.fg("dim", `pi --session ${detail.sessionFile}`), 0, 0),
-				);
-			}
-			return container;
+			if (!detail?.deferred) return renderStatic(detail, text, detail?.status ?? (isPartial ? "running" : "done"), expanded, theme);
+			const label = live ? `deferred · ${live.status}` : "deferred";
+			return renderStatic(detail, text, live?.status ?? "running", expanded, theme, label);
 		},
 	});
+}
+
+function renderStatic(detail: SubagentDetails | undefined, text: string, status: RunStatus, expanded: boolean, theme: Theme, label: string = status) {
+	const nameLabel = detail?.thread ? ` ${theme.fg("accent", `@${detail.thread.name}`)}` : "";
+	const agentLabel = detail?.agent
+		? `${nameLabel} ${theme.fg("accent", detail.agent)}${theme.fg("muted", detail.agentSource ? ` (${detail.agentSource})` : "")}`
+		: nameLabel;
+	const header = `${statusIcon(status, theme)} ${theme.fg("toolTitle", theme.bold("subagent"))}${agentLabel} ${theme.fg("muted", `[${label}]`)}${detail ? statsLine(detail, theme) : ""}`;
+
+	if (!expanded) {
+		const preview = text.split("\n").slice(0, 3).join("\n");
+		const body = preview.trim() || (status === "running" ? "(running...)" : "(no output)");
+		return new Text(`${header}\n${theme.fg("toolOutput", body)}`, 0, 0);
+	}
+
+	const container = new Container();
+	container.addChild(new Text(header, 0, 0));
+	if (detail?.task) {
+		container.addChild(new Spacer(1));
+		container.addChild(new Text(theme.fg("muted", "Task: ") + theme.fg("dim", detail.task), 0, 0));
+	}
+	if (detail?.context) {
+		container.addChild(new Spacer(1));
+		container.addChild(new Text(theme.fg("muted", "Context:"), 0, 0));
+		container.addChild(new Text(theme.fg("dim", detail.context), 0, 0));
+	}
+	if (text.trim()) {
+		container.addChild(new Spacer(1));
+		container.addChild(new Markdown(text.trim(), 0, 0, getMarkdownTheme()));
+	}
+	if (detail?.sessionFile) {
+		container.addChild(new Spacer(1));
+		container.addChild(new Text(theme.fg("muted", "Session: ") + theme.fg("dim", `pi --session ${detail.sessionFile}`), 0, 0));
+	}
+	return container;
 }
 
 // Runs from before a restart only survive as run records on this branch;
@@ -501,9 +564,15 @@ const refLabel = (ref: RunRef) => ("id" in ref ? `#${ref.id}` : `@${ref.name}`);
 const runRefLabel = (run: RunState) => `#${run.id}${run.name ? ` @${run.name}` : ""}`;
 
 export default function (pi: ExtensionAPI) {
-	const registry = new RunRegistry();
+	const state = sharedState(MAX_LOCAL_RUNS);
+	const { registry } = state;
 	const widget = new SubagentWidget(registry);
-	pi.registerTool(createSubagentTool(pi, registry, widget, []));
+	pi.registerTool(createSubagentTool(pi, state, widget, []));
+	pi.registerMessageRenderer<SubagentDetails>(RESULT_MESSAGE, (message, { expanded }, theme) => {
+		const text = typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
+		const body = text.replace(/^Deferred subagent [^\n]*\n\n/, "");
+		return renderStatic(message.details, body, message.details?.status ?? "done", expanded, theme);
+	});
 	let transportsCollected = false;
 
 	let inspectorOpen = false;
@@ -576,14 +645,18 @@ export default function (pi: ExtensionAPI) {
 	// Every extension's factory has run by session start, whatever the load order, so this is the
 	// first point where transports can answer; re-registering replaces the tool's schema.
 	pi.on("session_start", (_event, ctx) => {
+		attach(state, pi, ctx);
 		if (!transportsCollected) {
 			transportsCollected = true;
 			const transports = collectTransports(pi.events);
-			if (transports.length > 0) pi.registerTool(createSubagentTool(pi, registry, widget, transports));
+			if (transports.length > 0) pi.registerTool(createSubagentTool(pi, state, widget, transports));
 		}
 		registry.clearFinished();
 		widget.bind(ctx);
 		void pruneOldSessions();
 	});
-	pi.on("session_shutdown", () => widget.dispose());
+	pi.on("session_shutdown", (event) => {
+		detach(state, (event as { reason?: string }).reason);
+		widget.dispose();
+	});
 }

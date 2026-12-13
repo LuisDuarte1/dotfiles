@@ -12,8 +12,8 @@ export function spawnInhibitor(why: string): ChildProcess {
 	return child;
 }
 
-// Subagent children take their own lock rather than skip it: nothing reliably marks a pi process
-// as a subagent child, and a second inhibitor next to the parent's is harmless.
+// Subagent children take their own lock rather than skip it: remote ones carry no
+// PI_SUBAGENT_CHILD mark, and a second inhibitor next to the parent's is harmless.
 export default function inhibit(pi: ExtensionAPI) {
 	let state: LockState = { ...INITIAL_STATE };
 	let ctx: ExtensionContext | undefined;

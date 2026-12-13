@@ -1,4 +1,5 @@
 import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { RESULT_MESSAGE } from "./defer.ts";
 
 export const NAME_PATTERN = /^[A-Za-z0-9][\w.-]{0,63}$/;
 
@@ -49,6 +50,9 @@ export function runRecords<D>(branch: readonly BranchEntry[]): RunRecord<D>[] {
 		} else if (entry.type === "custom" && entry.customType === RUN_ENTRY) {
 			const data = entry.data as { callId?: unknown; details?: unknown } | undefined;
 			if (typeof data?.callId === "string") add(data.callId, data.details, entry.timestamp);
+		} else if (entry.type === "custom_message" && entry.customType === RESULT_MESSAGE) {
+			const details = entry.details as { callId?: unknown } | undefined;
+			if (typeof details?.callId === "string") add(details.callId, details, entry.timestamp);
 		}
 	}
 	return [...records.values()];
