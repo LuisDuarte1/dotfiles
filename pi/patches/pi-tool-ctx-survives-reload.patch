@@ -1,0 +1,79 @@
+Let a running tool keep calling tools across /reload.
+
+A reload keeps the process and the AgentSession but replaces the extension runner, and a tool
+context bound to the old runner throws "ctx is stale" on its next ctx.executeTool(). The call
+itself would work: executeToolFn is the session's own nested-call pipeline, which already uses
+the new runner's tools and hooks. A deferred codemode script (pi/extensions/codemode-defer)
+outlives the reload, so reload() now records the old runner's successor, and a tool context
+follows that chain, waiting for a reload in progress. Disposed sessions still throw.
+
+--- a/dist/core/agent-session.js
++++ b/dist/core/agent-session.js
+@@ -3166,7 +3166,12 @@
+         const oldRunner = this._extensionRunner;
+         const previousFlagValues = oldRunner.getFlagValues();
+         await emitSessionShutdownEvent(oldRunner, { type: "session_shutdown", reason: "reload" });
++        // Tools still running across the reload wait on `reloading`, then call tools through `successor`
++        // (see createToolContext); a reload that fails leaves no successor, so they fail as stale.
++        let reloaded;
++        oldRunner.reloading = new Promise((resolve) => (reloaded = resolve));
+         oldRunner.invalidate();
++        try {
+         const getDefaultTools = () => this._usesDefaultTools
+             ? applyToolModifiers(this.settingsManager.getDefaultTools() ?? DEFAULT_TOOL_NAMES, this._defaultToolModifiers)
+             : [];
+@@ -3193,6 +3198,12 @@
+             this._extensionRunner.reportUnhandledMcpServers();
+             await this.extendResourcesFromExtensions("reload");
+         }
++        }
++        finally {
++            if (this._extensionRunner !== oldRunner)
++                oldRunner.successor = this._extensionRunner;
++            reloaded();
++        }
+     }
+     // =========================================================================
+     // Auto-Retry
+--- a/dist/core/extensions/runner.js
++++ b/dist/core/extensions/runner.js
+@@ -710,17 +710,36 @@
+      */
+     createToolContext(toolCallId, signal) {
+         const runner = this;
++        // A reload hands the session to a successor runner. A tool still running across it, such as a
++        // deferred codemode script, follows the chain instead of failing on a stale ctx.
++        const latest = () => {
++            let current = runner;
++            while (current.successor)
++                current = current.successor;
++            current.assertActive();
++            return current;
++        };
++        const live = async () => {
++            let current = runner;
++            while (current.reloading) {
++                await current.reloading;
++                if (!current.successor)
++                    break;
++                current = current.successor;
++            }
++            current.assertActive();
++            return current;
++        };
+         // createContext() returns a fresh object, so adding properties does not affect other contexts.
+         return Object.defineProperties(this.createContext(), {
+             tools: {
+                 get() {
+-                    runner.assertActive();
+-                    return runner.getCallableToolsFn();
++                    return latest().getCallableToolsFn();
+                 },
+             },
+             executeTool: {
+                 value: async (name, args, options = {}) => {
+-                    runner.assertActive();
++                    const runner = await live();
+                     if (!runner.executeToolFn) {
+                         return {
+                             toolCall: { type: "toolCall", id: `${toolCallId}/0`, name, arguments: {} },

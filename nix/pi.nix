@@ -68,8 +68,8 @@ buildNpmPackage {
     runHook postInstall
   '';
 
-  # Keep signed thinking replayable after Anthropic fallbacks, rejoin soft wraps in selection copy,
-  # and inline extension statuses into the footer when they fit; each patch's header says why.
+  # Keep signed thinking replayable after Anthropic fallbacks, rejoin soft wraps in selection copy, inline
+  # extension statuses into the footer, and let tools call tools across /reload; each header says why.
   postInstall = ''
     patch -p1 \
       -d $out/lib/pi-coding-agent/node_modules/@earendil-works/pi-ai \
@@ -78,6 +78,7 @@ buildNpmPackage {
       -d $out/lib/pi-coding-agent/node_modules/@earendil-works/pi-tui \
       < ${../pi/patches/pi-tui-soft-wrap-copy.patch}
     patch -p1 -d $out/lib/pi-coding-agent < ${../pi/patches/pi-footer-inline-statuses.patch}
+    patch -p1 -d $out/lib/pi-coding-agent < ${../pi/patches/pi-tool-ctx-survives-reload.patch}
   '';
 
   meta = {
