@@ -122,6 +122,10 @@ export default function (pi: ExtensionAPI) {
 				const via = /VIA=(\w+):(\S+)/.exec(prompt);
 				const subtask = prompt.replace(/^delegate\s*/, "").replace(/\s*(NAME|VIA)=\S+\s*/g, " ").trim();
 				const base = { ...(agent === "-" ? {} : { agent }), ...(name ? { name } : {}), ...(via ? { [via[1]]: JSON.parse(via[2]) } : {}) };
+				if (prompt.includes("SCRIPT")) {
+					const args = { ...base, task: subtask.replace(/\s*SCRIPT\s*/, " ").trim() };
+					return reply(m, [call("codemode", { code: `return await tools.subagent(${JSON.stringify(args)});` })]);
+				}
 				if (prompt.includes("PARALLEL")) {
 					return reply(m, [
 						call("subagent", { ...base, task: `SLEEP3 left ${subtask}` }),

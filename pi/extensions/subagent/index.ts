@@ -38,7 +38,7 @@ import {
 } from "./run.ts";
 import { runChild } from "./runner.ts";
 import { Slots } from "./slots.ts";
-import { findThread, NAME_PATTERN, type ThreadDetails, threadFooter, type TransportRef } from "./threads.ts";
+import { findThread, NAME_PATTERN, RUN_ENTRY, runRecords, type ThreadDetails, threadFooter, type TransportRef } from "./threads.ts";
 import { collectTransports, type SubagentTransport } from "./transport.ts";
 import { SubagentWidget } from "./widget.ts";
 
@@ -197,7 +197,7 @@ function subagentParameters(transports: SubagentTransport[]) {
 	return Type.Object(properties);
 }
 
-function createSubagentTool(registry: RunRegistry, widget: SubagentWidget, transports: SubagentTransport[]) {
+function createSubagentTool(pi: ExtensionAPI, registry: RunRegistry, widget: SubagentWidget, transports: SubagentTransport[]) {
 	return defineTool({
 		name: "subagent",
 		label: "Subagent",
@@ -368,6 +368,9 @@ function createSubagentTool(registry: RunRegistry, widget: SubagentWidget, trans
 				clearInterval(ticker);
 				if (run.status === "running") run.status = "error"; // a throw must not leave the name busy
 				registry.finish(run);
+				// Pi gives nested calls the id "<parent>/<n>", and only those lack a tool result
+				// in the transcript, so only they need the entry that keeps their thread.
+				if (toolCallId.includes("/")) pi.appendEntry(RUN_ENTRY, { callId: toolCallId, details: detailsFor(run, agent?.source, thread, transportRef) });
 				if (tmp) await fs.promises.rm(tmp.dir, { recursive: true, force: true }).catch(() => {});
 			}
 
@@ -440,24 +443,22 @@ function createSubagentTool(registry: RunRegistry, widget: SubagentWidget, trans
 	});
 }
 
-// Runs from before a restart only survive as tool-result details on this branch;
+// Runs from before a restart only survive as run records on this branch;
 // their transcripts are replayed from the child session file when opened.
 function pastRuns(ctx: ExtensionContext): RunState[] {
 	const runs: RunState[] = [];
-	for (const entry of ctx.sessionManager.getBranch()) {
-		if (entry.type !== "message" || entry.message.role !== "toolResult" || entry.message.toolName !== "subagent") continue;
-		const details = entry.message.details as SubagentDetails | undefined;
-		if (!details?.sessionFile) continue;
+	for (const { callId, details, timestamp } of runRecords<SubagentDetails>(ctx.sessionManager.getBranch())) {
+		if (!details.sessionFile) continue;
 		const run = createRun({
 			id: 0,
 			task: details.task,
 			name: details.thread?.name,
-			callId: entry.message.toolCallId,
+			callId,
 			agent: details.agent,
 			model: details.model,
 			context: details.context,
 		});
-		const endedAt = Date.parse(entry.timestamp);
+		const endedAt = Date.parse(timestamp);
 		Object.assign(run, {
 			replayAfter: details.thread?.after,
 			status: details.status,
@@ -502,7 +503,7 @@ const runRefLabel = (run: RunState) => `#${run.id}${run.name ? ` @${run.name}` :
 export default function (pi: ExtensionAPI) {
 	const registry = new RunRegistry();
 	const widget = new SubagentWidget(registry);
-	pi.registerTool(createSubagentTool(registry, widget, []));
+	pi.registerTool(createSubagentTool(pi, registry, widget, []));
 	let transportsCollected = false;
 
 	let inspectorOpen = false;
@@ -578,7 +579,7 @@ export default function (pi: ExtensionAPI) {
 		if (!transportsCollected) {
 			transportsCollected = true;
 			const transports = collectTransports(pi.events);
-			if (transports.length > 0) pi.registerTool(createSubagentTool(registry, widget, transports));
+			if (transports.length > 0) pi.registerTool(createSubagentTool(pi, registry, widget, transports));
 		}
 		registry.clearFinished();
 		widget.bind(ctx);
