@@ -3,6 +3,15 @@ import { matchesKey } from "@earendil-works/pi-tui";
 import { isContextOverflow } from "@earendil-works/pi-ai";
 import { authRetriesAfter, isAuthError } from "./auth.ts";
 import {
+  DEFAULT_LIMIT,
+  isLimitError,
+  type LimitConfig,
+  limitDelayMs,
+  type LimitWait,
+  resetAtFromEvent,
+  resetAtFromText,
+} from "./limit.ts";
+import {
   type CacheTouch,
   cacheTtlMs,
   DEFAULT_DEADLINE,
@@ -13,8 +22,8 @@ import {
   touchFromMessage,
 } from "./deadline.ts";
 
-// Drop-in replacement for pi's built-in auto-retry. Retries indefinitely with
-// capped exponential backoff (default 2s..2min) on all transient provider errors.
+// Drop-in replacement for pi's built-in auto-retry: capped backoff on transient errors, and a wait
+// until the window reopens on a ChatGPT plan limit (6h cap, probes when the error has no reset).
 
 // Requires `retry.enabled: false` in settings.json so pi's built-in retry
 // (uncapped exponential, max 3 attempts) does not race with this extension.
@@ -50,6 +59,14 @@ const DEADLINE_CONFIG: DeadlineConfig = {
 };
 const HEADERS_TIMEOUT_ERROR = "no response headers within";
 
+// The codex window reopens on the provider's clock and pi rounds its message to the minute, so the
+// retry leaves a minute of slack; a reset past the cap stops instead of holding the run for days.
+const LIMIT_CONFIG: LimitConfig = {
+  slackMs: Number(process.env.PI_AUTO_RETRY_LIMIT_SLACK_MS) || DEFAULT_LIMIT.slackMs,
+  maxWaitMs: Number(process.env.PI_AUTO_RETRY_LIMIT_MAX_WAIT_MS) || DEFAULT_LIMIT.maxWaitMs,
+  probeMs: Number(process.env.PI_AUTO_RETRY_LIMIT_PROBE_MS) || DEFAULT_LIMIT.probeMs,
+};
+
 // "Request timed out." already sat out a deadline (ours for headers, or the SDK's own), so backing
 // off on top of it only delays the retry.
 const REQUEST_TIMEOUT_PATTERN = /request timed out/i;
@@ -70,6 +87,7 @@ export interface AutoRetryScheduled {
   error: string;
   provider: string | undefined;
   modelId: string | undefined;
+  limitAt?: number;
   ctx: ExtensionContext;
   waitFor(work: Promise<unknown>): void;
 }
@@ -99,6 +117,16 @@ function computeDelayMs(attempt: number, errorMessage: string): number {
 
 function fmtSeconds(ms: number): string {
   return `${(ms / 1000).toFixed(0)}s`;
+}
+
+function fmtDuration(ms: number): string {
+  const minutes = Math.round(ms / 60_000);
+  if (minutes < 60) return `${minutes}m`;
+  return `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
+}
+
+function fmtClock(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
 function fmtTokens(n: number): string {
@@ -163,7 +191,8 @@ function isRetryable(message: {
   return (
     isAuthError(message.errorMessage) ||
     TRANSIENT_PATTERN.test(message.errorMessage) ||
-    LOCAL_NETWORK_PATTERN.test(message.errorMessage)
+    LOCAL_NETWORK_PATTERN.test(message.errorMessage) ||
+    isLimitError(message.errorMessage)
   );
 }
 
@@ -173,6 +202,7 @@ interface RetryState {
   lastError: string;
   pending: boolean;
   wake: ((proceed: boolean) => void) | null;
+  limit?: LimitWait;
 }
 
 // pi emits no event when a message is queued mid-run, so a prompt typed during
@@ -186,6 +216,7 @@ export default function (pi: ExtensionAPI) {
   let chainTimeoutMs: number | undefined;
   let timedOut: { ms: number; cached: number; uncached: number } | undefined;
   let cacheTouch: CacheTouch | undefined;
+  let streamResetAt: number | undefined;
 
   // Right after a compaction pi has no response usage to count from and reports null, so the
   // projected messages are estimated instead.
@@ -200,6 +231,7 @@ export default function (pi: ExtensionAPI) {
   };
 
   pi.on("before_provider_request", (_event, ctx) => {
+    streamResetAt = undefined;
     const model = ctx.model;
     if (!model?.baseUrl) return;
     const deadline = headerDeadline(
@@ -224,6 +256,12 @@ export default function (pi: ExtensionAPI) {
         chainTimeoutMs = undefined;
       },
     };
+  });
+
+  // On WebSocket no HTTP status reaches pi, so the epoch in the streamed error is the only reset.
+  pi.on("provider_stream_event", (event) => {
+    const hit = resetAtFromEvent(event.data);
+    if (hit !== undefined) streamResetAt = hit;
   });
 
   // Idle cache warming re-sends the last prompt before it expires, which keeps that prompt cached
@@ -260,7 +298,8 @@ export default function (pi: ExtensionAPI) {
         resolve(proceed);
       };
       const timer = setTimeout(() => finish(true), ms);
-      const poll = setInterval(() => hasQueued() && finish(true), QUEUE_POLL_MS);
+      // A limit wait runs for hours and the queue is polled only to cut it short, so it can be lazy.
+      const poll = setInterval(() => hasQueued() && finish(true), ms > MAX_DELAY_MS ? 5_000 : QUEUE_POLL_MS);
       s.wake = finish;
     });
 
@@ -295,6 +334,8 @@ export default function (pi: ExtensionAPI) {
     const errorMessage = event.message.errorMessage ?? "";
     const contextWindow = ctx.model?.contextWindow;
     const authRetries = authRetriesAfter(errorMessage, state?.authRetries ?? 0);
+    const eventResetAt = streamResetAt;
+    streamResetAt = undefined;
     if (!isRetryable(event.message as any, contextWindow) || authRetries === undefined) {
       if (state) {
         ctx.ui.notify(
@@ -314,6 +355,11 @@ export default function (pi: ExtensionAPI) {
     state.lastError = timedOutDeadline
       ? `${HEADERS_TIMEOUT_ERROR} ${fmtSeconds(timedOutDeadline.ms)} (~${fmtTokens(timedOutDeadline.cached)} cached + ${fmtTokens(timedOutDeadline.uncached)} uncached tokens)`
       : errorMessage;
+    const waitedMs = state.limit?.waitedMs ?? 0;
+    state.limit =
+      !timedOutDeadline && isLimitError(errorMessage)
+        ? { resetAt: resetAtFromText(errorMessage, Date.now()) ?? eventResetAt, waitedMs }
+        : undefined;
     state.pending = true;
   });
 
@@ -324,8 +370,22 @@ export default function (pi: ExtensionAPI) {
     if (!s?.pending) return;
     s.pending = false;
 
-    const delayMs = computeDelayMs(s.attempt, s.lastError);
+    const limit = s.limit;
+    const delayMs = limit ? limitDelayMs(limit, Date.now(), LIMIT_CONFIG) : computeDelayMs(s.attempt, s.lastError);
+    const windowCap = fmtDuration(LIMIT_CONFIG.maxWaitMs);
+    if (delayMs === undefined) {
+      const resetAt = limit?.resetAt;
+      ctx.ui.notify(
+        resetAt !== undefined
+          ? `ChatGPT usage limit resets ${fmtClock(resetAt)} (in ${fmtDuration(resetAt - Date.now())}), past the ${windowCap} cap: not waiting.`
+          : `ChatGPT usage limit still closed after ${windowCap} of probing: not waiting.`,
+        "error",
+      );
+      fullReset(ctx);
+      return;
+    }
     const capped = delayMs >= MAX_DELAY_MS;
+    const resumesAt = Date.now() + delayMs;
 
     const waits: Promise<unknown>[] = [];
     pi.events.emit(AUTO_RETRY_SCHEDULED, {
@@ -334,24 +394,32 @@ export default function (pi: ExtensionAPI) {
       error: s.lastError,
       provider: ctx.model?.provider,
       modelId: ctx.model?.id,
+      limitAt: limit ? resumesAt : undefined,
       ctx,
       waitFor: (work) => waits.push(work),
     } satisfies AutoRetryScheduled);
 
     ctx.ui.notify(
-      `Transient error: ${s.lastError}. Retrying in ${fmtSeconds(delayMs)} (attempt ${s.attempt}${capped ? ", capped" : ""}).`,
+      limit
+        ? `${s.lastError} Resuming ${fmtClock(resumesAt)} (in ${fmtDuration(delayMs)}).`
+        : `Transient error: ${s.lastError}. Retrying in ${fmtSeconds(delayMs)} (attempt ${s.attempt}${capped ? ", capped" : ""}).`,
       "warning",
     );
     ctx.ui.setStatus(
       STATUS_KEY,
-      `↻ retry #${s.attempt} in ${fmtSeconds(delayMs)}${capped ? " (capped)" : ""}`,
+      limit
+        ? `↻ limit resets ${fmtClock(resumesAt)} (${fmtDuration(delayMs)})`
+        : `↻ retry #${s.attempt} in ${fmtSeconds(delayMs)}${capped ? " (capped)" : ""}`,
     );
     ctx.ui.setWidget(WIDGET_KEY, [
-      `↻ Transient provider error — auto-retry`,
-      `   attempt ${s.attempt} · waiting ${fmtSeconds(delayMs)}${capped ? " (max)" : ""} · ${s.lastError}`,
+      limit ? `↻ ChatGPT usage limit — waiting for the window` : `↻ Transient provider error — auto-retry`,
+      limit
+        ? `   resumes ${fmtClock(resumesAt)} · in ${fmtDuration(delayMs)} · ${s.lastError}`
+        : `   attempt ${s.attempt} · waiting ${fmtSeconds(delayMs)}${capped ? " (max)" : ""} · ${s.lastError}`,
     ]);
 
     if (!(await backoff(s, delayMs, () => ctx.hasPendingMessages())) || state !== s) return;
+    if (limit) limit.waitedMs += delayMs;
 
     if (waits.length > 0) {
       await Promise.allSettled(waits);
@@ -363,7 +431,7 @@ export default function (pi: ExtensionAPI) {
       `↻ retrying… (#${s.attempt})`,
     );
     ctx.ui.setWidget(WIDGET_KEY, [
-      `↻ Transient provider error — retrying`,
+      limit ? `↻ ChatGPT usage limit — retrying` : `↻ Transient provider error — retrying`,
       `   attempt ${s.attempt} · ${s.lastError}`,
     ]);
     pi.events.emit(AUTO_RETRY_RETRYING, { attempt: s.attempt, ctx } satisfies AutoRetryEvent);
