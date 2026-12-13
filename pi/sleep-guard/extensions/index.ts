@@ -24,7 +24,8 @@ const ALLOW_VIA_HATCH = 6;
 
 const HOW_TO_WAIT =
 	"Wait on the event instead: `for i in $(seq 1 60); do <check> && break; sleep 5; done`, " +
-	"or start the job with bg_do and block on `bg.wait_for(id, regex, timeout=…)`. " +
+	"or `timeout 600 tail -f log | grep -m1 <line>`; with other work meanwhile, run the wait in a deferred " +
+	"codemode script (`// @options: {\"defer\": true}`) and carry on. " +
 	"If the wait is genuinely time-based (measuring reclaim, a rate window), re-send with " +
 	"`# guard:allow-sleep <why>` in the command.";
 
@@ -42,7 +43,6 @@ const REASONS: Record<number, string> = {
 interface Wasm {
 	buffer(): number;
 	classify_bash_buf(len: number): number;
-	classify_snippet_buf(len: number): number;
 	memory: WebAssembly.Memory;
 }
 
@@ -71,7 +71,7 @@ export default function sleepGuard(pi: ExtensionAPI) {
 		return wasm;
 	}
 
-	function classify(text: string, kind: "bash" | "snippet"): number {
+	function classify(text: string): number {
 		const w = load();
 		if (!w) return ALLOW;
 		const bytes = new TextEncoder().encode(text);
@@ -79,7 +79,7 @@ export default function sleepGuard(pi: ExtensionAPI) {
 		if (bytes.length > cap) return ALLOW;
 		// memory.grow inside a call detaches older views, so take a fresh one each time.
 		new Uint8Array(w.memory.buffer).set(bytes, w.buffer());
-		return kind === "bash" ? w.classify_bash_buf(bytes.length) : w.classify_snippet_buf(bytes.length);
+		return w.classify_bash_buf(bytes.length);
 	}
 
 	function onHatch(ctx: ExtensionContext) {
@@ -90,14 +90,8 @@ export default function sleepGuard(pi: ExtensionAPI) {
 	}
 
 	pi.on("tool_call", async (event, ctx) => {
-		let verdict = ALLOW;
-		if (event.toolName === "bash") {
-			verdict = classify(String((event.input as { command?: unknown }).command ?? ""), "bash");
-		} else if (event.toolName === "bg_do") {
-			verdict = classify(String((event.input as { code?: unknown }).code ?? ""), "snippet");
-		} else {
-			return undefined;
-		}
+		if (event.toolName !== "bash") return undefined;
+		const verdict = classify(String((event.input as { command?: unknown }).command ?? ""));
 
 		if (verdict === ALLOW_VIA_HATCH) {
 			onHatch(ctx);

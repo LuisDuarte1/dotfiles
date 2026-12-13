@@ -87,7 +87,7 @@ test("unsandboxed: only read-only tools run", () => {
 		assert.equal(blockReason(unsandboxed, { toolName, input: {}, cwd: "/" }), undefined, toolName);
 	}
 	assert.equal(blockReason(unsandboxed, { toolName: "mcp_x", input: {}, cwd: "/", readOnlyHint: true }), undefined);
-	for (const toolName of ["bash", "edit", "write", "bg_do", "subagent", "mcp_y"]) {
+	for (const toolName of ["bash", "edit", "write", "subagent", "mcp_y"]) {
 		assert.match(blockReason(unsandboxed, { toolName, input: {}, cwd: "/" }) ?? "", /outside its sandbox/, toolName);
 	}
 });

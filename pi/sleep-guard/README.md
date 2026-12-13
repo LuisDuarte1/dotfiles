@@ -31,7 +31,8 @@ The heredoc rule is a freebie from having a parser: the model emits that shape o
 itself rejects it (`warning: here-document delimited by end-of-file`) after burning a turn — twice in
 the sampled week, both producing an empty commit message.
 
-Blocks are **non-terminating**, so the model can immediately retry with a poll loop or `bg.wait_for`.
+Blocks are **non-terminating**, so the model can immediately retry with a poll loop, or run the wait
+in a deferred codemode script.
 
 ## What stays allowed
 
@@ -51,20 +52,19 @@ timeout 1500 tail --pid=$PID -f /dev/null # ends when the process does
 ```
 
 Measured over the last 7 days of real sessions: **3547 of 3598 bash calls allowed** (40 R1, 7 R2,
-4 heredoc), and **512 of 528 bg_do snippets allowed** (3 R1, 10 R2, 3 R3), at ~0.06 ms per call.
+4 heredoc), at ~0.06 ms per call.
 
 ## Scope
 
 - `bash` — the whole command, following `bash -c "…"` payloads and unwrapping
   `timeout|nohup|env|nice|sudo|stdbuf|xargs`, plus `sleep(n)` inside `python3 -c`-style arguments.
-- `bg_do` — the shell text of every `bg.run(…)` string literal (plain, f-string, triple-quoted).
-  This complements the bg-do engine's own ban on `time.sleep` inside snippets.
+  A codemode script's `tools.bash()` calls go through the same check.
 
 Not detected, by design: a sleeping script written in one call and executed in another, sleeps inside
 a package script or binary, stalls other than the two disguises above (`read -t` from a fifo or a
-terminal, `nc -w`, a `tail -f` without `timeout`), and sleeps reached through a variable
-(`cmd = "sleep 300"; bg.run(cmd)` — string literals only, no dataflow). The reverse gap: only
-`grep -m`, `grep -q` and `head` count as ending a `tail -f`, so `| sed '/ready/q'` needs the hatch.
+terminal, `nc -w`, a `tail -f` without `timeout`), and sleeps reached through a variable (no
+dataflow). The reverse gap: only `grep -m`, `grep -q` and `head` count as ending a `tail -f`, so
+`| sed '/ready/q'` needs the hatch.
 
 ## Escape hatch
 

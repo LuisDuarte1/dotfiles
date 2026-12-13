@@ -51,8 +51,8 @@ When asked for a Mermaid diagram, read `~/.pi/agent/MERMAID.md`.
 
 NEVER `sleep N` and then act on the result — a guessed duration is either a stall or a race. Wait
 on the event instead: block until the condition/log line/exit appears, or poll it in short intervals.
-If you have other work meanwhile, `bg.notify` the job and do it; otherwise block on the event
-(`bg.wait`, `ci-wait` for CI).
+If you have other work meanwhile, run the wait deferred (`subagent` with `defer`, or a codemode
+script with `"defer": true`) and do the other work; otherwise block on the event (`ci-wait` for CI).
 
 ## Working rules
 

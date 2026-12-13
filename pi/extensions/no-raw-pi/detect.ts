@@ -1,4 +1,3 @@
-export type Kind = "bash" | "snippet";
 export type Verdict = "allow" | "block" | "hatch";
 export type Args = (string | null)[];
 
@@ -42,10 +41,6 @@ const WRAPPERS = new Map<string, Wrapper>([
 		{ valued: ["-a", "-d", "-E", "-I", "-L", "-n", "-P", "-s", "--arg-file", "--delimiter", "--max-args", "--max-procs"] },
 	],
 ]);
-
-const PY_ESCAPES = new Map([["\\", "\\"], ["'", "'"], ['"', '"'], ["n", "\n"], ["t", "\t"], ["\n", ""]]);
-const PY_STRING = /[rRbBuUfF]{0,2}('''|"""|'|")/y;
-const BG_RUN = /\bbg\.(?:run|start)\(\s*/g;
 
 interface Word {
 	kind: "word";
@@ -354,49 +349,10 @@ function scan(src: string, depth: number, found: Args[]): void {
 	}
 }
 
-function pyString(code: string, at: number): { value: string; end: number } | null {
-	PY_STRING.lastIndex = at;
-	const m = PY_STRING.exec(code);
-	if (!m) return null;
-	const raw = /r/i.test(m[0]);
-	const quote = m[1];
-	let j = at + m[0].length;
-	let value = "";
-	while (j < code.length && !code.startsWith(quote, j)) {
-		if (code[j] === "\\" && j + 1 < code.length) {
-			const n = code[j + 1];
-			value += raw ? code[j] + n : (PY_ESCAPES.get(n) ?? code[j] + n);
-			j += 2;
-		} else {
-			value += code[j];
-			j++;
-		}
-	}
-	return { value, end: j + quote.length };
-}
-
-// bg_do snippets are xonsh: bare lines are shell already, but the usual launch is a
-// Python string handed to `bg.run`, which only becomes shell once it is unescaped.
-function bgRunPayloads(code: string): string[] {
-	const out: string[] = [];
-	for (const m of code.matchAll(BG_RUN)) {
-		let at = m.index + m[0].length;
-		let payload: string | null = null;
-		for (let lit = pyString(code, at); lit; lit = pyString(code, at)) {
-			payload = (payload ?? "") + lit.value;
-			at = lit.end;
-			while (at < code.length && /\s/.test(code[at])) at++;
-		}
-		if (payload !== null) out.push(payload);
-	}
-	return out;
-}
-
-export function piLaunches(text: string, kind: Kind): Args[] {
+export function piLaunches(text: string): Args[] {
 	const found: Args[] = [];
 	if (!text.includes("pi")) return found;
 	scan(text, 0, found);
-	if (kind === "snippet") for (const payload of bgRunPayloads(text)) scan(payload, 1, found);
 	return found;
 }
 
@@ -424,7 +380,7 @@ function hasHatch(text: string): boolean {
 	return [...text.matchAll(HATCH)].some((m) => m[1].trim().length >= 3);
 }
 
-export function check(text: string, kind: Kind): Verdict {
-	if (!piLaunches(text, kind).some(isOneShot)) return "allow";
+export function check(text: string): Verdict {
+	if (!piLaunches(text).some(isOneShot)) return "allow";
 	return hasHatch(text) ? "hatch" : "block";
 }

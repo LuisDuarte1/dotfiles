@@ -52,20 +52,6 @@ pub fn classify_bash(src: &str) -> u32 {
     verdict(&cmds)
 }
 
-/// bg_do snippets are Python/xonsh: the shell lives inside `bg.run("…")` payloads.
-pub fn classify_snippet(code: &str) -> u32 {
-    if has_hatch(code) {
-        return ALLOW_VIA_HATCH;
-    }
-    for payload in bg_run_payloads(code) {
-        let v = classify_bash(&payload);
-        if is_block(v) {
-            return v;
-        }
-    }
-    ALLOW
-}
-
 fn verdict(cmds: &[Cmd]) -> u32 {
     let sleeps: Vec<usize> = cmds.iter().enumerate().filter(|(_, c)| c.name == "sleep").map(|(i, _)| i).collect();
     for i in sleeps {
@@ -292,35 +278,6 @@ fn unquote(s: &str) -> String {
     s.to_string()
 }
 
-/// Pulls the shell text out of `bg.run("…")` / `bg.run(f'''…''')` calls.
-fn bg_run_payloads(code: &str) -> Vec<String> {
-    let mut out = vec![];
-    let bytes = code.as_bytes();
-    let mut from = 0;
-    while let Some(rel) = code[from..].find("bg.run(") {
-        let mut i = from + rel + "bg.run(".len();
-        while i < bytes.len() && (bytes[i] as char).is_whitespace() {
-            i += 1;
-        }
-        if i < bytes.len() && (bytes[i] == b'f' || bytes[i] == b'r' || bytes[i] == b'b') {
-            i += 1;
-        }
-        from = i;
-        if i >= bytes.len() || (bytes[i] != b'"' && bytes[i] != b'\'') {
-            continue;
-        }
-        let q = bytes[i];
-        let triple = bytes.len() > i + 2 && bytes[i + 1] == q && bytes[i + 2] == q;
-        let (open, close) = if triple { (i + 3, 3) } else { (i + 1, 1) };
-        let needle: String = std::iter::repeat_n(q as char, close).collect();
-        if let Some(end) = code[open..].find(&needle) {
-            out.push(code[open..open + end].to_string());
-            from = open + end + close;
-        }
-    }
-    out
-}
-
 // --- wasm entry points: JS writes UTF-8 into the buffer and gets a verdict code back.
 
 static mut BUF: [u8; BUF_LEN] = [0; BUF_LEN];
@@ -338,11 +295,6 @@ fn buf_str(len: usize) -> &'static str {
 #[unsafe(no_mangle)]
 pub extern "C" fn classify_bash_buf(len: usize) -> u32 {
     classify_bash(buf_str(len))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn classify_snippet_buf(len: usize) -> u32 {
-    classify_snippet(buf_str(len))
 }
 
 #[cfg(test)]
@@ -412,7 +364,6 @@ mod tests {
         check(R2_SLEEP_THEN_ACT, "read -t 6 < /dev/zero; check");
         check(R3_COARSE_POLL, "until grep -q EXIT l; do read -t 60 < /dev/zero; done");
         check(R4_UNBOUNDED, "read -t $WAIT < /dev/zero; check");
-        assert_eq!(classify_snippet("bg.run(\"read -t 600 < /dev/zero; check\")"), R1_STALL);
     }
 
     #[test]
@@ -476,15 +427,5 @@ mod tests {
     fn escape_hatch_needs_a_reason() {
         assert_eq!(classify_bash("sleep 300 # guard:allow-sleep measuring GC reclaim"), ALLOW_VIA_HATCH);
         assert_eq!(classify_bash("sleep 300 # guard:allow-sleep"), R1_STALL);
-    }
-
-    #[test]
-    fn bg_run_payloads_are_classified() {
-        assert_eq!(classify_snippet("jid = bg.run(\"sleep 300; check\")"), R1_STALL);
-        assert_eq!(classify_snippet("jid = bg.run('npm run dev')\nprint(jid)"), ALLOW);
-        assert_eq!(classify_snippet("bg.run(f\"cd {d} && sleep 290; glab ci status\")"), R1_STALL);
-        assert_eq!(classify_snippet("bg.run(\"\"\"sleep 600; ls\"\"\")"), R1_STALL);
-        assert_eq!(classify_snippet("bg.run(\"pkill -f 'sleep 300'\"); bg.run(\"sleep 1; echo ok\")"), ALLOW);
-        assert_eq!(classify_snippet("bg.run(\"trap '' INT; sleep 400\")  # guard:allow-sleep SIGINT fixture"), ALLOW_VIA_HATCH);
     }
 }

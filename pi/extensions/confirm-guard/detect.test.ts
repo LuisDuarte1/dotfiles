@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { findGuarded, GIT_PUSH } from "./detect.ts";
 
-const labels = (text: string, tool: "bash" | "bg_do" = "bash") => findGuarded(text, tool).map((hit) => hit.label);
+const labels = (text: string) => findGuarded(text).map((hit) => hit.label);
 
-const check = (cases: [string, string[]][], tool: "bash" | "bg_do" = "bash") => {
-	for (const [text, expected] of cases) assert.deepEqual(labels(text, tool), expected, text);
+const check = (cases: [string, string[]][]) => {
+	for (const [text, expected] of cases) assert.deepEqual(labels(text), expected, text);
 };
 
 test("every listed command is caught", () => {
@@ -123,40 +123,8 @@ test("mentions, arguments, data and lookalikes are not caught", () => {
 	]);
 });
 
-test("bg_do snippets: strings run by Python calls, bare command lines and captures", () => {
-	check(
-		[
-			['dep = bg.run("cd ~/w && npx wrangler deploy 2>&1")\nr = bg.wait(dep, timeout=500)', ["wrangler deploy"]],
-			["rc, push = sh('git push -f origin feature 2>&1 | tail -1')", [GIT_PUSH]],
-			['print(subprocess.run("gh pr merge 44 --squash", shell=True, capture_output=True).stdout)', ["gh pr merge"]],
-			['cmd = """cd infra && terraform apply -auto-approve"""\nj = bg.run(cmd)', ["terraform apply"]],
-			["git push origin main", [GIT_PUSH]],
-			["if ok:\n    glab mr merge 12 --yes", ["glab mr merge"]],
-			["print($(cd ~/w && wrangler deploy 2>&1))", ["wrangler deploy"]],
-			["out = !(gh pr merge 3)", ["gh pr merge"]],
-			['jid = bg.run("bash -c \'cd /w && exec ./node_modules/.bin/wrangler deploy\'")', ["wrangler deploy"]],
-			['bg.run(f"PATH=\'{p}\' exec node_modules/.bin/wrangler versions deploy 2>&1", cwd="/w")', ["wrangler versions deploy"]],
-		],
-		"bg_do",
-	);
-	check(
-		[
-			['print("wrangler deploy finished")', []],
-			['print(f"gh pr merge {n} done")', []],
-			['echo "git push origin main"', []],
-			['bgout @(j) | grep -E "wrangler deploy|ERROR"', []],
-			['wd = bg.run("npx wrangler dev --port 8787 2>&1", cwd="/w")', []],
-			["# terraform apply once CI passes\nprint(bg.list())", []],
-			['x = 1  # gh pr merge later', []],
-			['(d / "wrangler.jsonc").write_text("{}")', []],
-			['bg.run("rg \'git push\' ~/notes")', []],
-		],
-		"bg_do",
-	);
-});
-
 test("git push carries the directory, remote and refspecs it targets", () => {
-	const push = (text: string) => findGuarded(text, "bash")[0]?.push;
+	const push = (text: string) => findGuarded(text)[0]?.push;
 	assert.deepEqual(push("cd ~/repo && git push --force-with-lease=b:abc origin b"), {
 		cwd: "~/repo",
 		remote: "origin",

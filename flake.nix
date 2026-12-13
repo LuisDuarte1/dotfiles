@@ -89,7 +89,6 @@
           paths = with pkgs; [
             jq
             pspg
-            xonsh
             util-linux
             go_1_26
             bun

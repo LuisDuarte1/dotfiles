@@ -9,7 +9,6 @@ import {
 	type LockEvent,
 	type LockState,
 	lockWhy,
-	runningJobs,
 	step,
 	totalJobs,
 } from "./lock.ts";
@@ -90,10 +89,6 @@ export default function inhibit(pi: ExtensionAPI) {
 		counts.set(source, running);
 		send({ type: "jobs", running: totalJobs(counts) });
 	};
-	pi.events.on("bg-do:running", (data) => {
-		const running = runningJobs(data);
-		if (running !== undefined) setJobs("bg-do", running);
-	});
 	pi.events.on(JOBS_EVENT, (data) => {
 		const count = jobCount(data);
 		if (count) setJobs(count.source, count.running);

@@ -81,12 +81,10 @@ export default function confirmGuard(pi: ExtensionAPI) {
 	};
 
 	pi.on("tool_call", async (event, ctx) => {
-		if (event.toolName !== "bash" && event.toolName !== "bg_do") return undefined;
-		const input = event.input as { command?: unknown; code?: unknown };
+		if (event.toolName !== "bash") return undefined;
 		let confirms: Confirm[];
 		try {
-			const text = String((event.toolName === "bash" ? input.command : input.code) ?? "");
-			confirms = await resolveHits(ctx, findGuarded(text, event.toolName));
+			confirms = await resolveHits(ctx, findGuarded(String((event.input as { command?: unknown }).command ?? "")));
 		} catch {
 			return undefined;
 		}

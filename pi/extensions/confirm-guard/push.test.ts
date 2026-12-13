@@ -4,7 +4,7 @@ import { findGuarded } from "./detect.ts";
 import { ALL_BRANCHES, approvalQuery, approvedUrl, isProtected, isRemoteUrl, parseRemote, pushTargets } from "./push.ts";
 
 const targets = (command: string, current: string | undefined) => {
-	const push = findGuarded(command, "bash")[0]?.push;
+	const push = findGuarded(command)[0]?.push;
 	assert.ok(push, command);
 	return pushTargets(push, current);
 };

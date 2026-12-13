@@ -1,4 +1,4 @@
-import { snippetScripts, splitCommands } from "./shell.ts";
+import { splitCommands } from "./shell.ts";
 
 export interface Push {
 	cwd?: string;
@@ -288,8 +288,8 @@ function scan(script: string, cwd: string | undefined, depth: number, hits: Hit[
 	}
 }
 
-export function findGuarded(text: string, tool: "bash" | "bg_do"): Hit[] {
+export function findGuarded(text: string): Hit[] {
 	const hits: Hit[] = [];
-	for (const script of tool === "bg_do" ? snippetScripts(text) : [text]) scan(script, undefined, 0, hits);
+	scan(text, undefined, 0, hits);
 	return hits;
 }

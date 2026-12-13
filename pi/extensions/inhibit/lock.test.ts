@@ -54,7 +54,7 @@ test("jobs started while idle take the lock on their own", () => {
 	assert.deepEqual(run([jobs(1), jobs(0), jobs(3)]).actions, [["acquire"], ["arm_grace"], ["cancel_grace"]]);
 });
 
-test("without any bg-do event the turn alone drives the lock", () => {
+test("without any job count the turn alone drives the lock", () => {
 	assert.deepEqual(run([TURN, SETTLED, EXPIRED, TURN]).actions, [["acquire"], ["arm_grace"], ["release"], ["acquire"]]);
 });
 
@@ -122,6 +122,6 @@ test("jobCount accepts a named source with a finite count, and totalJobs adds th
 	for (const bad of [undefined, 3, { running: 1 }, { source: "x" }, { source: 1, running: 1 }, { source: "x", running: Number.NaN }]) {
 		assert.equal(jobCount(bad), undefined, JSON.stringify(bad));
 	}
-	assert.equal(totalJobs(new Map([["bg-do", 1], ["codemode-defer", 2]])), 3);
+	assert.equal(totalJobs(new Map([["other", 1], ["codemode-defer", 2]])), 3);
 	assert.equal(totalJobs(new Map()), 0);
 });

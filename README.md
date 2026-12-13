@@ -21,8 +21,8 @@ rewrite at runtime.
 
 ## Highlights
 
-- `pi/extensions/`: subagents with a live inspector, background jobs (`bg_do`), `/btw` side
-  sessions in git worktrees, auto-retry, MCP profiles, provider-native web search.
+- `pi/extensions/`: subagents with a live inspector, deferred subagents and codemode scripts,
+  `/btw` side sessions in git worktrees, auto-retry, MCP profiles, provider-native web search.
 - `hypr/agent-layout/`: snapshots and restores pi agent terminals together with their hy3 layout.
 - `nix/`: reproducible builds of pi and several pi extensions, with small patches.
 - `bin/`: review helpers for GitHub/GitLab (`solve-mr-comments`, `update-pr-description`, …).

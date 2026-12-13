@@ -21,13 +21,8 @@ export default function noRawPi(pi: ExtensionAPI) {
 	pi.on("tool_call", async (event, ctx) => {
 		let verdict: Verdict;
 		try {
-			if (event.toolName === "bash") {
-				verdict = check(String((event.input as { command?: unknown }).command ?? ""), "bash");
-			} else if (event.toolName === "bg_do") {
-				verdict = check(String((event.input as { code?: unknown }).code ?? ""), "snippet");
-			} else {
-				return undefined;
-			}
+			if (event.toolName !== "bash") return undefined;
+			verdict = check(String((event.input as { command?: unknown }).command ?? ""));
 		} catch {
 			return undefined; // pi blocks a call whose handler throws, and a guard bug must not block
 		}
