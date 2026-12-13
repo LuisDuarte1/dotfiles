@@ -151,6 +151,14 @@ export default function (pi: ExtensionAPI) {
 				const errors = ["Connection error.: getaddrinfo EAI_AGAIN gateway.example", "terminated: read ECONNRESET", "Request timed out."];
 				return reply(m, [], { stopReason: "error", errorMessage: errors[flakes++ % errors.length] });
 			}
+			const limited = /LIMIT(\d+)/.exec(task)?.[1];
+			if (limited && flakes < Number(limited)) {
+				flakes++;
+				return reply(m, [], {
+					stopReason: "error",
+					errorMessage: "You have hit your ChatGPT usage limit (plus plan). Try again in ~0 min.",
+				});
+			}
 			if (task.includes("FAIL")) {
 				return reply(m, [], { stopReason: "error", errorMessage: "boom from fake child" });
 			}

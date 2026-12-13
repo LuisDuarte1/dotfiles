@@ -23,6 +23,24 @@ test("auto-retry keeps a subagent alive through repeated transient provider erro
 	assert.equal(entries.filter((e) => e.customType === "auto-retry-kick").length, 2);
 });
 
+test("a ChatGPT usage limit waits for the window instead of ending the run", async () => {
+	const limited = makeSandbox({ autoRetry: true });
+	limited.env.PI_AUTO_RETRY_LIMIT_SLACK_MS = "2000";
+	try {
+		const result = subagentResult(await runJson(limited, "delegate LIMIT1 please"));
+
+		assert.equal(result.details.status, "done");
+		assert.equal(result.content[0].text, "child done; users=[]");
+		const entries = fs.readFileSync(result.details.sessionFile, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+		const errors = entries.filter((e) => e.type === "message" && e.message.stopReason === "error");
+		assert.equal(errors.length, 1);
+		assert.match(errors[0].message.errorMessage, /You have hit your ChatGPT usage limit/);
+		assert.equal(entries.filter((e) => e.customType === "auto-retry-kick").length, 1);
+	} finally {
+		limited.cleanup();
+	}
+});
+
 const sse = (events: object[]) =>
 	events.map((data) => `event: ${(data as { type: string }).type}\ndata: ${JSON.stringify(data)}\n\n`).join("");
 
