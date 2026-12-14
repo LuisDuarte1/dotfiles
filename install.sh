@@ -135,6 +135,9 @@ fi
 # Symlink tmux config
 ln -sf "$(pwd)/tmux/tmux.conf" ~/.tmux.conf
 
+mkdir -p ~/.config/kitty
+ln -sf "$(pwd)/kitty/kitty.conf" ~/.config/kitty/kitty.conf
+
 # Global gitignore at git's XDG default path, so no core.excludesFile is needed; it keeps
 # per-project tool state (e.g. pi-tldraw's .pi/tldraw-*) out of every repo.
 mkdir -p ~/.config/git

@@ -23,6 +23,7 @@ docs/                    # Documentation for complex scripts
 home-manager/            # Home Manager module for the Hyprland session
 hypr/                    # Hyprland config + agent-layout (pi terminal restore)
 i3/config                # i3 window manager config
+kitty/kitty.conf         # Kitty config (i3 and Hyprland), symlinked to ~/.config/kitty/
 nix/                     # Nix packaging for pi, pi extensions and patches
 pi/                      # pi agent config, extensions, agents, prompts
 prometheus/              # Local Prometheus + process-exporter configs (system units in systemd/system/)
