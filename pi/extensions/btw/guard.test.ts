@@ -31,23 +31,32 @@ test("isInside handles equal paths, children, siblings and dot-prefixed names", 
 });
 
 test("resolveMode: sandbox env wins, marker alone means unsandboxed, neither means off", () => {
-	assert.equal(resolveMode(sandboxEnv, []).kind, "sandboxed");
-	assert.equal(resolveMode(sandboxEnv, [marker]).kind, "sandboxed");
-	assert.deepEqual(resolveMode({}, [{ type: "message" }, marker]), unsandboxed);
-	assert.deepEqual(resolveMode({}, [{ type: "custom", customType: "other" }]), { kind: "off" });
-	assert.equal(resolveMode({ PI_BTW_SANDBOX: "1" }, []).kind, "off");
+	assert.equal(resolveMode(sandboxEnv, [], info.root).kind, "sandboxed");
+	assert.equal(resolveMode(sandboxEnv, [marker], info.root).kind, "sandboxed");
+	assert.deepEqual(resolveMode({}, [{ type: "message" }, marker], "/work/repo-fix"), unsandboxed);
+	assert.deepEqual(resolveMode({}, [{ type: "custom", customType: "other" }], "/"), { kind: "off" });
+	assert.equal(resolveMode({ PI_BTW_SANDBOX: "1" }, [], "/").kind, "off");
 });
 
 const promotion = { worktree: "/work/repo-fix", branch: "me/fix/01", stack: "fix", base: "main", at: "t" };
 const promotedMarker = { type: "custom", customType: ENTRY_TYPE, data: { ...info, promoted: promotion } };
 
 test("resolveMode: the latest marker wins, so a promotion marker turns the session into a worktree session", () => {
-	const mode = resolveMode({}, [marker, { type: "message" }, promotedMarker]);
+	const mode = resolveMode({}, [marker, { type: "message" }, promotedMarker], "/work/repo-fix/sub");
 	assert.equal(mode.kind, "promoted");
 	assert.equal(mode.kind === "promoted" && mode.info.promoted.worktree, "/work/repo-fix");
-	const sandboxedMode = resolveMode(sandboxEnv, [promotedMarker]);
+	const sandboxedMode = resolveMode(sandboxEnv, [promotedMarker], info.root);
 	assert.equal(sandboxedMode.kind, "sandboxed");
 	assert.equal(sandboxedMode.kind === "sandboxed" ? sandboxedMode.info.promoted : "unreachable", undefined);
+});
+
+test("resolveMode: a promoted session opened outside its worktree, the origin included, gets read-only tools", () => {
+	for (const cwd of ["/work/repo", "/work/repo/src", "/work/repo-fixed", "/elsewhere"]) {
+		const mode = resolveMode({}, [marker, promotedMarker], cwd);
+		assert.equal(mode.kind, "unsandboxed", cwd);
+		const reason = blockReason(mode, { toolName: "bash", input: { command: "git status" }, cwd });
+		assert.match(reason ?? "", /must be resumed from \/work\/repo-fix, where it was promoted/, cwd);
+	}
 });
 
 test("promoted: bash runs freely, edits into origin are redirected to the worktree", () => {
@@ -90,6 +99,7 @@ test("unsandboxed: only read-only tools run", () => {
 	for (const toolName of ["bash", "edit", "write", "subagent", "mcp_y"]) {
 		assert.match(blockReason(unsandboxed, { toolName, input: {}, cwd: "/" }) ?? "", /outside its sandbox/, toolName);
 	}
+	assert.match(blockReason(unsandboxed, { toolName: "bash", input: {}, cwd: "/" }) ?? "", /run \/btw promote there/);
 });
 
 test("off: nothing is blocked", () => {
@@ -119,5 +129,6 @@ test("promptSection names origin and copy, and is absent when off", () => {
 	assert.match(promptSection(sandboxed) ?? "", /\/tmp\/pi-btw\/repo-1234 is a snapshot/);
 	assert.match(promptSection(sandboxed) ?? "", /`open`\/`xdg-open` of an http:\/\/127\.0\.0\.1 or localhost URL/);
 	assert.match(promptSection(unsandboxed) ?? "", /outside its sandbox/);
+	assert.match(promptSection(unsandboxed) ?? "", /separate git worktree of \/work\/repo's repository and run \/btw promote/);
 	assert.equal(promptSection({ kind: "off" }), undefined);
 });

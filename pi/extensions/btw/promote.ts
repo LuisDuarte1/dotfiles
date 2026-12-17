@@ -3,8 +3,8 @@ import { appendFileSync, existsSync, readFileSync, realpathSync, rmSync, writeFi
 import path from "node:path";
 import { git, run, tryGit } from "./git.ts";
 import { findFrame, stackExists, stacksDir, username } from "./gstuff.ts";
-import { type BtwInfo, ENTRY_TYPE, type Promotion, SLUG } from "./guard.ts";
-import { currentTree } from "./snapshot.ts";
+import { type BtwInfo, ENTRY_TYPE, isInside, type Promotion, resolveRealPath, SLUG } from "./guard.ts";
+import { currentTree, SNAPSHOT_BASE } from "./snapshot.ts";
 
 export const REQUEST_FILE = "btw-promote.json";
 const GSTUFF_SESSION_ENV = ["GSTUFF_SESSION", "GSTUFF_EPHEMERAL", "GSTUFF_FRAME", "GSTUFF_STACK", "GSTUFF_BRANCH"];
@@ -167,6 +167,31 @@ export async function runPromotion(plan: PromotionPlan, env: NodeJS.ProcessEnv =
 	}
 	await git(["-C", plan.worktree, "switch", "-q", "-c", plan.fallbackBranch]);
 	return { worktree: plan.worktree, branch: plan.fallbackBranch, at, ...(note ? { note } : {}) };
+}
+
+const commonDir = async (dir: string) =>
+	realpathSync(await git(["-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"]));
+
+// Once the sandbox copy is gone (a reboot clears /tmp) the session can only move to a worktree the
+// user made, so it must be a separate checkout of the same repository that leaves origin alone.
+export async function adoptWorktree(info: BtwInfo, cwd: string): Promise<Promotion> {
+	const top = await tryGit(["-C", cwd, "rev-parse", "--show-toplevel"]);
+	if (!top) throw new Error(`${cwd} is not inside a git worktree`);
+	const worktree = realpathSync(top);
+	const origin = resolveRealPath(info.origin, "/");
+	if (isInside(worktree, origin) || isInside(origin, worktree)) {
+		throw new Error(`${worktree} overlaps ${origin}, where the other agent works; use a separate git worktree`);
+	}
+	if ([SNAPSHOT_BASE, info.root].some((dir) => isInside(worktree, resolveRealPath(dir, "/")))) {
+		throw new Error(`${worktree} is a btw snapshot copy, not a worktree of its own`);
+	}
+	const originCommon = await commonDir(origin).catch(() => undefined);
+	if (!originCommon || originCommon !== (await commonDir(worktree))) {
+		throw new Error(`${worktree} is not a worktree of ${origin}'s repository`);
+	}
+	const branch = await tryGit(["-C", worktree, "symbolic-ref", "-q", "--short", "HEAD"]);
+	if (!branch) throw new Error(`${worktree} is on a detached HEAD; switch it to a branch first`);
+	return { worktree, branch, at: new Date().toISOString() };
 }
 
 export function appendMarker(sessionFile: string, data: BtwInfo): void {

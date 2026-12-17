@@ -54,7 +54,7 @@ export function isInside(child: string, parent: string): boolean {
 
 // The env marks a process that really runs inside bwrap; the session entry alone only says the
 // session was a btw fork, which is how a hand-opened or post-reboot resume is told apart.
-export function resolveMode(env: NodeJS.ProcessEnv, entries: readonly EntryLike[]): Mode {
+export function resolveMode(env: NodeJS.ProcessEnv, entries: readonly EntryLike[], cwd: string): Mode {
 	const entry = entries.findLast((e) => e.type === "custom" && e.customType === ENTRY_TYPE)?.data as
 		| BtwInfo
 		| undefined;
@@ -64,7 +64,11 @@ export function resolveMode(env: NodeJS.ProcessEnv, entries: readonly EntryLike[
 		const createdAt = env[ENV.createdAt] ?? entry?.createdAt ?? "";
 		return { kind: "sandboxed", info: { ...entry, origin, root, createdAt, promoted: undefined } };
 	}
-	if (entry?.promoted) return { kind: "promoted", info: { ...entry, promoted: entry.promoted } };
+	// A promotion vouches for one worktree only, so a copy of the session opened anywhere else
+	// (the origin included) falls back to read-only tools.
+	if (entry?.promoted && isInside(resolveRealPath(cwd, "/"), entry.promoted.worktree)) {
+		return { kind: "promoted", info: { ...entry, promoted: entry.promoted } };
+	}
 	if (entry) return { kind: "unsandboxed", info: entry };
 	return { kind: "off" };
 }
@@ -114,7 +118,7 @@ export function blockReason(mode: Mode, call: ToolCall): string | undefined {
 		if (READ_ONLY_TOOLS.has(call.toolName) || call.readOnlyHint === true) return undefined;
 		return (
 			`${call.toolName} is disabled: this btw side session runs outside its sandbox, so ${origin} ` +
-			"is not protected. Only read-only tools work here; start a new /btw from the main session to make changes."
+			`is not protected. Only read-only tools work here; to make changes, ${unsandboxedWayOut(mode.info)}.`
 		);
 	}
 	if (call.toolName !== "edit" && call.toolName !== "write") return undefined;
@@ -124,6 +128,14 @@ export function blockReason(mode: Mode, call: ToolCall): string | undefined {
 	const mine = mode.kind === "promoted" ? mode.info.promoted.worktree : root;
 	const copy = path.join(mine, path.relative(origin, target));
 	return `${origin} is read-only: another agent is working there. Your copy of this file is ${copy}.`;
+}
+
+export function unsandboxedWayOut(info: BtwInfo): string {
+	if (info.promoted) return `this session must be resumed from ${info.promoted.worktree}, where it was promoted`;
+	return (
+		`the user can open this session in a separate git worktree of ${info.origin}'s repository and run ` +
+		"/btw promote there, or start a new /btw from the main session"
+	);
 }
 
 export function readOnlyHint(mode: Mode, texts: readonly string[]): string | undefined {
@@ -149,7 +161,7 @@ export function promptSection(mode: Mode): string | undefined {
 		return [
 			"This was a btw side session, but it is now running outside its sandbox.",
 			`Only read-only tools work. Another agent may be working in ${origin}; do not try to change anything there.`,
-			"If the user wants changes, tell them to start a new /btw from the main session.",
+			`If the user wants changes, ${unsandboxedWayOut(mode.info)}.`,
 		].join("\n");
 	}
 	const when = createdAt ? ` taken at ${createdAt}` : "";

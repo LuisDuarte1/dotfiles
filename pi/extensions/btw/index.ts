@@ -11,8 +11,10 @@ import { git } from "./git.ts";
 import {
 	type BtwInfo,
 	blockReason,
+	ENTRY_TYPE,
 	ENV,
 	type Mode,
+	type Promotion,
 	promptSection,
 	readOnlyHint,
 	resolveMode,
@@ -32,7 +34,7 @@ import {
 	shellQuote,
 } from "./launch.ts";
 import { DISABLE_PASTE_EVENTS, ENABLE_PASTE_EVENTS, type PasteResult, PasteReader } from "./paste.ts";
-import { planPromotion, writeRequest } from "./promote.ts";
+import { adoptWorktree, planPromotion, writeRequest } from "./promote.ts";
 import { createSnapshot, currentTree, SNAPSHOT_BASE } from "./snapshot.ts";
 
 const STATUS_KEY = "btw";
@@ -72,7 +74,7 @@ export default function (pi: ExtensionAPI) {
 	let idleLeaf: string | null = null;
 
 	const refresh = (ctx: ExtensionContext) => {
-		mode = resolveMode(process.env, ctx.sessionManager.getEntries());
+		mode = resolveMode(process.env, ctx.sessionManager.getEntries(), ctx.cwd);
 		if (!ctx.hasUI) return;
 		ctx.ui.setStatus(STATUS_KEY, statusText(mode));
 		if (mode.kind !== "sandboxed") return;
@@ -122,7 +124,10 @@ export default function (pi: ExtensionAPI) {
 		refresh(ctx);
 		if (mode.kind === "sandboxed" && ctx.mode === "tui") startPaste(ctx);
 		if (mode.kind === "unsandboxed" && ctx.hasUI) {
-			ctx.ui.notify(`btw side session opened outside its sandbox: only read-only tools work (${mode.info.origin})`, "warning");
+			const wayOut = mode.info.promoted
+				? `resume it from ${mode.info.promoted.worktree}`
+				: "to keep working, open it in its own git worktree and run /btw promote";
+			ctx.ui.notify(`btw side session opened outside its sandbox: only read-only tools work (${mode.info.origin}); ${wayOut}`, "warning");
 		}
 	});
 
@@ -157,9 +162,40 @@ export default function (pi: ExtensionAPI) {
 		if (hint) return { content: [...event.content, { type: "text" as const, text: hint }] };
 	});
 
+	// Only a person at this terminal may lift the read-only guard: the agent can't answer the
+	// confirm, and without a UI it resolves false, just as the pane runner's y/N does for the sandbox.
+	const promoteInPlace = async (ctx: ExtensionCommandContext) => {
+		const current = mode;
+		if (current.kind !== "unsandboxed") return;
+		if (!ctx.isIdle()) {
+			ctx.ui.notify("btw: wait for the agent to finish (or press Esc) before promoting", "warning");
+			return;
+		}
+		let promotion: Promotion;
+		try {
+			promotion = await adoptWorktree(current.info, ctx.cwd);
+		} catch (error) {
+			ctx.ui.notify(`btw promote: ${error instanceof Error ? error.message : String(error)}`, "error");
+			return;
+		}
+		const ok = await ctx.ui.confirm(
+			"Promote this btw side session?",
+			`It continues in ${promotion.worktree} (${promotion.branch}) with every tool, bash included. ` +
+				`Edits to ${current.info.origin}, where the other agent works, stay blocked.`,
+		);
+		if (!ok) {
+			ctx.ui.notify("btw: not promoted; tools stay read-only", "info");
+			return;
+		}
+		pi.appendEntry(ENTRY_TYPE, { ...current.info, promoted: promotion } satisfies BtwInfo);
+		refresh(ctx);
+		ctx.ui.notify(`btw: promoted to ${promotion.worktree} (${promotion.branch}); all tools work here now`, "info");
+	};
+
 	const promote = async (slugArg: string, ctx: ExtensionCommandContext) => {
+		if (mode.kind === "unsandboxed") return promoteInPlace(ctx);
 		if (mode.kind !== "sandboxed") {
-			ctx.ui.notify("/btw promote only works inside a sandboxed btw side session", "error");
+			ctx.ui.notify("/btw promote only works inside a btw side session", "error");
 			return;
 		}
 		if (!promotable()) {

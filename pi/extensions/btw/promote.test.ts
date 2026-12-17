@@ -7,7 +7,15 @@ import path from "node:path";
 import test from "node:test";
 import { stacksDir } from "./gstuff.ts";
 import type { BtwInfo } from "./guard.ts";
-import { appendMarker, planPromotion, REQUEST_FILE, readRequest, runPromotion, writeRequest } from "./promote.ts";
+import {
+	adoptWorktree,
+	appendMarker,
+	planPromotion,
+	REQUEST_FILE,
+	readRequest,
+	runPromotion,
+	writeRequest,
+} from "./promote.ts";
 import { createSnapshot } from "./snapshot.ts";
 
 const hasGstuff = spawnSync("gstuff", ["--help"], { stdio: "ignore" }).status === 0;
@@ -146,6 +154,44 @@ test("refuses when there is nothing to promote, and on bad names", async () => {
 		rmSync(path.join(f.info.root, "wip.txt"));
 		await assert.rejects(planPromotion({ info: f.info, slug: "x", title: "x", hasGstuff: false, env: f.env }), /nothing to promote/);
 		await assert.rejects(planPromotion({ info: f.info, slug: "Bad;name", title: "x", hasGstuff: false, env: f.env }), /invalid name/);
+	} finally {
+		rmSync(f.dir, { recursive: true, force: true });
+	}
+});
+
+test("adoptWorktree takes a separate worktree of origin's repository, on a branch", async () => {
+	const f = await fixture();
+	try {
+		const before = fingerprint(f.origin);
+		const side = path.join(f.dir, "side");
+		git(f.origin, "worktree", "add", "-q", "-b", "tester/side", side);
+		mkdirSync(path.join(side, "sub"));
+		const promotion = await adoptWorktree(f.info, path.join(side, "sub"));
+		assert.deepEqual({ ...promotion, at: "" }, { worktree: side, branch: "tester/side", at: "" });
+		assert.deepEqual(fingerprint(f.origin), before);
+	} finally {
+		rmSync(f.dir, { recursive: true, force: true });
+	}
+});
+
+test("adoptWorktree refuses origin, anything overlapping it, snapshot copies, other repos and detached HEADs", async () => {
+	const f = await fixture();
+	try {
+		const nested = path.join(f.origin, ".worktrees", "x");
+		git(f.origin, "worktree", "add", "-q", "-b", "tester/nested", nested);
+		const detached = path.join(f.dir, "detached");
+		git(f.origin, "worktree", "add", "-q", "--detach", detached);
+		const other = path.join(f.dir, "other");
+		git(f.dir, "init", "-q", "-b", "main", other);
+		const cases: [string, RegExp][] = [
+			[f.origin, /overlaps/],
+			[nested, /overlaps/],
+			[f.info.root, /btw snapshot copy/],
+			[other, /not a worktree of .*origin's repository/],
+			[detached, /detached HEAD/],
+			[f.dir, /not inside a git worktree/],
+		];
+		for (const [cwd, error] of cases) await assert.rejects(adoptWorktree(f.info, cwd), error, cwd);
 	} finally {
 		rmSync(f.dir, { recursive: true, force: true });
 	}
