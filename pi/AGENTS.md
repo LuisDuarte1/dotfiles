@@ -8,7 +8,7 @@ When committing changes with git, the following OVERRIDES apply to the standard 
 - This applies ONLY when the HEAD commit author is "Luís Duarte" and its email equals `git config user.email`
 - On my own MR and stack branches, rewriting is the default: fold fixes with `--fixup` + autosquash and push with `--force-with-lease`
 - Push to my own MRs without asking, approved or not
-- Still NEVER amend other authors' commits, and NEVER rewrite or force push main/master or a branch with other authors' commits
+- Without my explicit authorization, NEVER amend other authors' commits, and NEVER rewrite or force push main/master or a branch with other authors' commits
 
 ## Commit Conventions
 
