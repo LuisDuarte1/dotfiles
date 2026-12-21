@@ -1,7 +1,7 @@
 {
   "theme": "dark",
   "defaultProvider": "anthropic",
-  "defaultModel": "claude-opus-5-5",
+  "defaultModel": "claude-opus-5-6",
   "defaultThinkingLevel": "xhigh",
   "enableInstallTelemetry": false,
   "defaultTools": [
@@ -13,7 +13,7 @@
   "lastChangelogVersion": "0.78.1",
   "enabledModels": [
     "anthropic/claude-opus-5",
-    "anthropic/claude-opus-5-5",
+    "anthropic/claude-opus-5-6",
     "anthropic/claude-fable-5-1",
     "openai/gpt-5.6-sol",
     "openai/gpt-6.3-astra"
@@ -21,7 +21,7 @@
   "compaction": {
     "enabled": true,
     "modelOverrides": {
-      "anthropic/claude-opus-5-5": {
+      "anthropic/claude-opus-5-6": {
         "reserveTokens": 65536
       }
     }

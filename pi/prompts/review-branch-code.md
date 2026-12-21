@@ -1,5 +1,5 @@
 ---
-description: Review branch/PR/MR in one parallel batch with GPT-6 Sol + Opus 5.5, single-pass security, and optional global add-ons
+description: Review branch/PR/MR in one parallel batch with GPT-6 Sol + Opus 5.6, single-pass security, and optional global add-ons
 argument-hint: "[PR/MR ref or focus hint]"
 ---
 
@@ -11,11 +11,11 @@ per non-security review phase**:
 | Pass | `model` override |
 |------|------------------|
 | `sol` | `openai/gpt-6-sol` |
-| `opus` | `anthropic/claude-opus-5-5` |
+| `opus` | `anthropic/claude-opus-5-6` |
 
 Security is the exception: run it **once** with `agent: security-review`
 and **omit `model`**, preserving its configured model. Do not skip
-security or run it again on Sol/Opus 5.5. Scope resolution, partition
+security or run it again on Sol/Opus 5.6. Scope resolution, partition
 planning, and aggregation still happen once, not once per model.
 
 Use the `subagent` tool for every delegation. Pass `agent: review`

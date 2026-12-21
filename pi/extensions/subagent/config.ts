@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 // Fable parents must not delegate onto pricier Fable models, but other agent
 // pins (e.g. security-review on Opus 4.8) are deliberate and must survive.
 const FABLE_MODEL_IDS = new Set(["claude-fable-5", "claude-fable-5-1"]);
-export const DEFAULT_SUBAGENT_MODEL = "anthropic/claude-opus-5-5";
+export const DEFAULT_SUBAGENT_MODEL = "anthropic/claude-opus-5-6";
 
 export interface SubagentConfig {
 	defaultModel?: string;

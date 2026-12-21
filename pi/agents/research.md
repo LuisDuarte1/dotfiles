@@ -1,6 +1,6 @@
 ---
 description: Researches codebase structure, dependencies, and flow
-model: anthropic/claude-opus-5-5
+model: anthropic/claude-opus-5-6
 tools: read, bash, find, grep, subagent
 ---
 

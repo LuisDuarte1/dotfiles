@@ -1,6 +1,6 @@
 ---
 description: Reviews code for quality, security, and best practices
-model: anthropic/claude-opus-5-5
+model: anthropic/claude-opus-5-6
 thinking: high
 tools: read, bash, find, grep, subagent
 ---

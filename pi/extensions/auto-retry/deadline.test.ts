@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { cacheTtlMs, type DeadlineInput, headerDeadline, lastCacheTouch, promptSplit } from "./deadline.ts";
 
-const MODEL = "anthropic/claude-opus-5-5";
+const MODEL = "anthropic/claude-opus-5-6";
 const NOW = Date.parse("2026-11-23T11:12:44Z");
 const MINUTE = 60_000;
 
@@ -62,7 +62,7 @@ test("cache lifetime follows the retention pi requests", () => {
 test("the last cache touch is the newest successful response with usage", () => {
   const usage = { input: 2, cacheRead: 897_365, cacheWrite: 376 };
   const branch = [
-    { type: "message", timestamp: "2026-11-11T15:22:51.379Z", message: { role: "assistant", stopReason: "stop", provider: "anthropic", model: "claude-opus-5-5", usage } },
+    { type: "message", timestamp: "2026-11-11T15:22:51.379Z", message: { role: "assistant", stopReason: "stop", provider: "anthropic", model: "claude-opus-5-6", usage } },
     { type: "message", timestamp: "2026-11-23T11:12:44.397Z", message: { role: "user" } },
     { type: "message", timestamp: "2026-11-23T11:12:54.485Z", message: { role: "assistant", stopReason: "error", usage: { input: 0, cacheRead: 0, cacheWrite: 0 } } },
     { type: "custom_message", timestamp: "2026-11-23T11:12:56.508Z" },

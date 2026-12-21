@@ -37,7 +37,7 @@ test("precedence: call override, then config pin, then agent frontmatter, then d
 test("a Fable parent never delegates onto a Fable model", () => {
 	const input = { override: "x/claude-fable-5-1", config: none };
 	assert.equal(resolveSubagentModel({ ...input, parentModelId: "claude-fable-5" }), DEFAULT_SUBAGENT_MODEL);
-	assert.equal(resolveSubagentModel({ ...input, parentModelId: "claude-opus-5-5" }), "x/claude-fable-5-1");
+	assert.equal(resolveSubagentModel({ ...input, parentModelId: "claude-opus-5-6" }), "x/claude-fable-5-1");
 });
 
 test("transports answer the collection event; reserved and duplicate params are dropped", () => {
