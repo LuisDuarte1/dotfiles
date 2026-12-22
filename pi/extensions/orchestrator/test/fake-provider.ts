@@ -1,0 +1,106 @@
+// Offline models for the orchestrator e2e tests: `fake/parent` runs the tool call or script in its
+// prompt, `fake/reasoner` and `fake/implementer` follow directives in the task's goal.
+
+import { type AssistantMessage, createAssistantMessageEventStream, type JsonObject, type Message } from "@earendil-works/pi-ai";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+
+const SECTIONS = ["Goal", "Today", "Change", "Edge cases", "Tests", "Leave alone", "Check and measure", "Done when"];
+
+function textOf(message: Message): string {
+	if (typeof message.content === "string") return message.content;
+	return message.content.map((part) => ("text" in part ? part.text : "")).join("");
+}
+
+let calls = 0;
+const text = (value: string): AssistantMessage["content"] => [{ type: "text", text: value }];
+const call = (name: string, args: JsonObject): AssistantMessage["content"] => [{ type: "toolCall", id: `call_${++calls}_${Date.now()}`, name, arguments: args }];
+
+function reply(model: string, content: AssistantMessage["content"], delayMs = 0) {
+	const stream = createAssistantMessageEventStream();
+	const output: AssistantMessage = {
+		role: "assistant",
+		content,
+		api: "fake-api",
+		provider: "fake",
+		model,
+		usage: { input: 100, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 101, cost: { input: 0.01, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 } },
+		stopReason: content.some((part) => part.type === "toolCall") ? "toolUse" : "stop",
+		timestamp: Date.now(),
+	};
+	setTimeout(() => {
+		stream.push({ type: "start", partial: { ...output, content: [] } });
+		stream.push({ type: "done", reason: output.stopReason as "stop" | "toolUse", message: output });
+		stream.end();
+	}, delayMs);
+	return stream;
+}
+
+const spec = (goal: string, review = "no: small") =>
+	`VERDICT: spec\n${SECTIONS.map((name) => `## ${name}\n${name} of: ${goal}`).join("\n")}\n## Commit\napp: change it\n\nBecause.\n## Review\n${review}`;
+
+function reasoner(users: string[]): AssistantMessage["content"] {
+	const last = users.at(-1) ?? "";
+	const all = users.join("\n");
+	if (!all.includes("Write the spec")) return text(`read: ${last}`);
+	const goal = /# Goal\n\n(.*)/.exec(all)?.[1] ?? "";
+	if (last.includes("Judge it")) {
+		if (goal.includes("ASK")) return text("VERDICT: ask\n## Question\nThere is no hit rate.");
+		return text(`VERDICT: land\n## Why\nsaw ${/## measure: passed/.test(last) ? "the measurement" : "no measurement"}\n## Follow-ups\n- add a hit counter`);
+	}
+	if (last.includes("The orchestrator answers")) return text("VERDICT: land\n## Why\nanswered");
+	return text(spec(`${goal} (${users.length} prompts)`, goal.includes("REVIEW") ? "yes: public API" : "no: small"));
+}
+
+function implementer(users: string[], results: string[], turn: number): AssistantMessage["content"] {
+	const worktree = /worktree (\S+?)\./.exec(users.join("\n"))?.[1];
+	const slow = users.length === 1 && users[0].includes("SLOW") ? "sleep 30; " : "";
+	if (turn === 0) return call("bash", { command: `${slow}echo change-${users.length} >> ${worktree}/app.txt` });
+	return text(`STATUS: done\nChanged app.txt (${results.length}).`);
+}
+
+// pi appends a system message with only the sections that changed, so the newest message that has a
+// rules or tools section says whether the text is still there.
+function lastState(system: string, needle: string): boolean {
+	const at = system.lastIndexOf(needle);
+	const removed = Math.max(system.lastIndexOf('"orchestrator":null'), needle.startsWith("You are") ? -1 : system.lastIndexOf('"tools":"<tools>'));
+	return at > removed;
+}
+
+export default function (pi: ExtensionAPI) {
+	const model = (id: string) => ({
+		id,
+		name: id,
+		reasoning: false,
+		input: ["text"] as "text"[],
+		cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 100_000,
+		maxTokens: 1_000,
+	});
+	pi.registerProvider("fake", {
+		baseUrl: "http://127.0.0.1:9",
+		apiKey: "x",
+		api: "fake-api",
+		models: ["parent", "reasoner", "implementer"].map(model),
+		streamSimple: (m, context) => {
+			const messages = context.messages.filter((x) => x.role !== "system") as Message[];
+			const lastUser = messages.findLastIndex((x) => x.role === "user");
+			const users = messages.filter((x) => x.role === "user").map(textOf);
+			const answered = messages.slice(lastUser).filter((x) => x.role === "toolResult").map(textOf);
+			if (m.id === "reasoner") return reply(m.id, reasoner(users));
+			if (m.id === "implementer") return reply(m.id, implementer(users, messages.filter((x) => x.role === "toolResult").map(textOf), answered.length));
+			const prompt = users.at(-1) ?? "";
+			if (/summar/i.test(prompt) && prompt.length > 300) return reply(m.id, text("## Summary\nkept"), 1_500);
+			const results = messages.slice(messages.findLastIndex((x) => x.role === "assistant") + 1).filter((x) => x.role === "user").map(textOf);
+			if (answered.length > 0) return reply(m.id, text(`saw: ${answered.at(-1)}`));
+			if (prompt.startsWith("script:")) return reply(m.id, call("codemode", { code: prompt.slice("script:".length) }));
+			if (prompt.startsWith("delegate:")) return reply(m.id, call("delegate", JSON.parse(prompt.slice("delegate:".length))));
+			if (prompt.startsWith("subagent:")) return reply(m.id, call("subagent", JSON.parse(prompt.slice("subagent:".length))));
+			if (prompt === "system?") {
+				const system = context.messages.filter((x) => x.role === "system").map((x) => JSON.stringify(x)).join("\n");
+				return reply(m.id, text(`rules=${lastState(system, "You are in orchestrator mode")} delegate=${lastState(system, "with a reasoner and an implementer, in the background")}`));
+			}
+			return reply(m.id, text(`got ${results.length}: ${results.join(" | ")}`));
+		},
+	});
+	pi.registerCommand("test-reload", { description: "Reload (test helper).", handler: async (_args, ctx) => ctx.reload() });
+}

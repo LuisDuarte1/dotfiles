@@ -1,0 +1,190 @@
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { RepoConfig } from "./config.ts";
+import { describeConfig } from "./config.ts";
+import { type AgentResult, type Deps, LAND, type Role, type StepResult, type Task } from "./loop.ts";
+
+// The scripts belong to this checkout, so a task runs the version that matches this code even
+// where ~/.local/bin is not on PATH.
+const BIN = path.resolve(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), "..", "..", "..", "bin");
+const CHECK = path.join(BIN, "orch-check");
+const LAND_SCRIPT = path.join(BIN, "orch-land");
+
+const MAX_OUTPUT = 6_000;
+const MAX_DIFF = 40_000;
+const TAIL: Record<string, number> = { check: 500, test: 2_000, measure: 8_000 };
+
+const plain = (text: string) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
+const tail = (text: string, max: number) => (text.length > max ? `…${text.slice(-max)}` : text);
+const quoted = (text: string) => (/^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replaceAll("'", "'\\''")}'`);
+
+export interface Ran {
+	code: number;
+	output: string;
+	seconds: number;
+}
+
+export function command(file: string, args: string[], cwd: string, signal?: AbortSignal): Promise<Ran> {
+	return new Promise((resolve, reject) => {
+		const started = Date.now();
+		// Its own process group, so stopping a task also ends the builds and tests the script started,
+		// which would otherwise go on and hold their slot.
+		const child = spawn(file, args, { cwd, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+		let output = "";
+		const collect = (chunk: string) => {
+			output = (output + chunk).slice(-200_000);
+		};
+		child.stdout.setEncoding("utf-8").on("data", collect);
+		child.stderr.setEncoding("utf-8").on("data", collect);
+		const stop = () => {
+			try {
+				if (child.pid) process.kill(-child.pid, "SIGTERM");
+			} catch {}
+		};
+		if (signal?.aborted) stop();
+		signal?.addEventListener("abort", stop, { once: true });
+		child.on("error", reject);
+		child.on("close", (code) => {
+			signal?.removeEventListener("abort", stop);
+			resolve({ code: code ?? 1, output: plain(output).trim(), seconds: Math.round((Date.now() - started) / 1000) });
+		});
+	});
+}
+
+export async function repoId(cwd: string): Promise<string | undefined> {
+	const { code, output } = await command(CHECK, ["--dir", cwd, "--repo-id"], cwd).catch(() => ({ code: 1, output: "" }));
+	return code === 0 ? output.trim() : undefined;
+}
+
+// The subagent tool appends who steered it and which thread it was after the answer, where they
+// would end up inside the last section of a spec.
+export function answerOf(text: string): string {
+	return text
+		.replace(/\n\n\[(?:subagent "[^"\n]*"|remote) · [^\]\n]*\](?=\s*(?:\n\[|$))[^]*$/, "")
+		.replace(/\n\n---\n(?:You steered this subagent|The user sent this subagent extra instructions) while it ran:\n[^]*$/, "")
+		.trim();
+}
+
+const STEP_LINE = /^(?:Error: )?(check|test|measure) (?:passed|failed with status (\d+)) \(\w+ ran (\d+)s, waited (\d+)s\)/gm;
+
+export function stepResults(output: string, logs: string): StepResult[] {
+	const results: StepResult[] = [];
+	let from = 0;
+	for (const match of output.matchAll(STEP_LINE)) {
+		const [, step, status, ran] = match;
+		const log = path.join(logs, `${step}.log`);
+		const code = Number(status ?? 0);
+		const errors = output.slice(from, match.index).trim();
+		from = match.index + match[0].length;
+		let full = "";
+		try {
+			full = plain(fs.readFileSync(log, "utf-8"));
+		} catch {}
+		results.push({ step, code, seconds: Number(ran), log, output: code ? tail(errors, MAX_OUTPUT) : tail(full.trim(), TAIL[step]) });
+	}
+	return results;
+}
+
+export interface Live {
+	task: Task;
+	controller: AbortController;
+	agent?: string;
+	log?: string;
+}
+
+export interface DepsInit {
+	live: Live;
+	dir: string;
+	config: RepoConfig;
+	callAgent(role: Role, prompt: string): Promise<AgentResult>;
+	save(task: Task): void;
+}
+
+export function agentName(task: Task, role: Role): string {
+	return role === "reasoner" ? task.name : `${task.name}-impl`;
+}
+
+export function createDeps({ live, dir, config, callAgent, save }: DepsInit): Deps {
+	const { signal } = live.controller;
+	const logs = path.join(dir, "logs");
+	fs.mkdirSync(logs, { recursive: true });
+	const base = (task: Task) => (task.base ? ["--base", task.base] : []);
+	const git = async (task: Task, ...args: string[]) => (await command("git", ["-C", task.worktree, ...args], task.worktree, signal)).output;
+	const head = (task: Task) => git(task, "rev-parse", "--short", "HEAD");
+	const script = async (log: string, file: string, args: string[], task: Task): Promise<Ran> => {
+		live.log = path.join(logs, log);
+		try {
+			const ran = await command(file, args, task.worktree, signal);
+			if (signal.aborted) throw new Error("stopped");
+			return ran;
+		} finally {
+			live.log = undefined;
+		}
+	};
+	return {
+		agent: (_task, role, prompt) => callAgent(role, prompt),
+		async check(task) {
+			const log = path.join(logs, "check.log");
+			const ran = await script("check.log", CHECK, ["--dir", task.worktree, ...base(task), "--log", log], task);
+			return { step: "check", code: ran.code, seconds: ran.seconds, output: tail(ran.output, MAX_OUTPUT), log };
+		},
+		async prepare(task) {
+			const message = path.join(dir, "commit.txt");
+			fs.writeFileSync(message, `${task.spec?.commit ?? task.goal}\n`);
+			const args = ["--dir", task.worktree, ...base(task), "--message-file", message, "--logs", logs, ...(task.committed ? ["--amend"] : [])];
+			const ran = await script("test.log", LAND_SCRIPT, args, task);
+			return { code: ran.code, output: tail(ran.output, MAX_OUTPUT), results: stepResults(ran.output, logs), commit: await head(task) };
+		},
+		async push(task) {
+			const ran = await script("push.log", LAND_SCRIPT, ["--dir", task.worktree, ...base(task), "--logs", logs, "--push"], task);
+			return { step: "push", code: ran.code, seconds: ran.seconds, output: tail(ran.output, MAX_OUTPUT), commit: ran.code === 0 ? await head(task) : undefined };
+		},
+		changed: async (task) => (await git(task, "status", "--porcelain")) !== "",
+		async diff(task) {
+			const diff = await git(task, "diff", "HEAD~1", "HEAD");
+			if (diff.length <= MAX_DIFF) return `\`\`\`\`diff\n${diff}\n\`\`\`\``;
+			const file = path.join(dir, "change.diff");
+			fs.writeFileSync(file, diff);
+			return `It is large, so read it in ${file}. Overview:\n\n${await git(task, "diff", "--stat", "HEAD~1", "HEAD")}`;
+		},
+		saveSpec(_task, number, text) {
+			const file = path.join(dir, `spec-${number}.md`);
+			fs.writeFileSync(file, `${text}\n`);
+			return file;
+		},
+		save,
+		checkCommand: (task) => [CHECK, "--dir", task.worktree, ...base(task)].map(quoted).join(" "),
+		commands: (task) => describeConfig(config, task.base),
+		now: () => Date.now(),
+	};
+}
+
+export function describeLive({ task, agent, log }: Live, now: number) {
+	const seconds = (from: number) => Math.max(0, Math.round((now - from) / 1000));
+	let silentSeconds: number | undefined;
+	try {
+		if (log) silentSeconds = Math.min(seconds(task.stepAt), seconds(fs.statSync(log).mtimeMs));
+	} catch {
+		silentSeconds = seconds(task.stepAt);
+	}
+	return { ...describeTask(task, now), agent, log, silentSeconds };
+}
+
+export function describeTask(task: Task, now: number) {
+	return {
+		name: task.name,
+		goal: task.goal.replace(/\s+/g, " ").slice(0, 200),
+		status: task.status,
+		step: task.step,
+		stepSeconds: Math.max(0, Math.round((now - task.stepAt) / 1000)),
+		seconds: Math.max(0, Math.round((now - task.startedAt) / 1000)),
+		waitingFor: task.waiting?.for,
+		worktree: task.worktree,
+		specs: task.spec?.number ?? 0,
+		cost: Number(task.cost.toFixed(4)),
+	};
+}
+
+export { LAND };

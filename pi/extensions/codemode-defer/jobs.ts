@@ -2,6 +2,9 @@ import type { CodemodeToolDetails, ExtensionAPI, ExtensionContext } from "@earen
 
 export const RESULT_MESSAGE = "codemode-result";
 export const JOBS_EVENT = "jobs:running";
+// A listener that sets `taken` sends the message itself, for example together with others.
+// The subagent extension offers its deferred results through the same event.
+const DELIVER_EVENT = "deferred:deliver";
 const STATE_KEY = Symbol.for("pi.codemode-defer.state");
 // Bump when the shape of DeferState or Job changes: a reload then starts a fresh state
 // instead of handing the new code objects it cannot drive.
@@ -91,10 +94,10 @@ export function finish(state: DeferState, job: Job, delivery: Delivery, ended: P
 }
 
 function send(pi: ExtensionAPI, delivery: Delivery): void {
-	pi.sendMessage(
-		{ customType: RESULT_MESSAGE, content: delivery.content, display: true, details: delivery.details },
-		{ triggerTurn: true, deliverAs: "steer" },
-	);
+	const message = { customType: RESULT_MESSAGE, content: delivery.content, display: true, details: delivery.details };
+	const offer = { message, taken: false };
+	pi.events.emit(DELIVER_EVENT, offer);
+	if (!offer.taken) pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
 	if (delivery.usage) pi.appendUsage({ kind: "codemode", provider: "codemode", model: "deferred-script", usage: delivery.usage });
 }
 

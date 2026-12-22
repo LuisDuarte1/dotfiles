@@ -3,6 +3,9 @@ import { RunRegistry } from "./registry.ts";
 import { Slots } from "./slots.ts";
 
 export const RESULT_MESSAGE = "subagent-result";
+// A listener that sets `taken` sends the message itself, for example together with others.
+// The codemode-defer extension offers its results through the same event.
+const DELIVER_EVENT = "deferred:deliver";
 const STATE_KEY = Symbol.for("pi.subagent.state");
 // Bump when the shape of SubagentState or RunRegistry changes: a reload then starts a fresh
 // state instead of handing the new code objects it cannot drive.
@@ -69,10 +72,10 @@ function deliver(state: SubagentState, delivery: Delivery): void {
 }
 
 function send(pi: ExtensionAPI, delivery: Delivery): void {
-	pi.sendMessage(
-		{ customType: RESULT_MESSAGE, content: delivery.content, display: true, details: delivery.details },
-		{ triggerTurn: true, deliverAs: "steer" },
-	);
+	const message = { customType: RESULT_MESSAGE, content: delivery.content, display: true, details: delivery.details };
+	const offer = { message, taken: false };
+	pi.events.emit(DELIVER_EVENT, offer);
+	if (!offer.taken) pi.sendMessage(message, { triggerTurn: true, deliverAs: "steer" });
 	if (delivery.usage) pi.appendUsage(delivery.usage);
 }
 
