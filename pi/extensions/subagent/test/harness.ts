@@ -17,7 +17,7 @@ export interface Sandbox {
 // A throwaway PI_CODING_AGENT_DIR so parent and child load only the fake provider
 // and this extension, and never touch the real config, sessions or models.
 export function makeSandbox(
-	options: { autoRetry?: boolean; transports?: boolean; reloadBroadcast?: boolean; codemode?: boolean } = {},
+	options: { autoRetry?: boolean; transports?: boolean; reloadBroadcast?: boolean; codemode?: boolean; defer?: boolean } = {},
 ): Sandbox {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "subagent-e2e-"));
 	const agentDir = path.join(root, "agent");
@@ -36,7 +36,11 @@ export function makeSandbox(
 		fs.symlinkSync(path.resolve(extensionDir, "..", "auto-retry"), path.join(agentDir, "extensions", "auto-retry"));
 		settings.retry = { enabled: false };
 	}
-	if (options.codemode) settings.defaultTools = ["+codemode"];
+	if (options.codemode || options.defer) settings.defaultTools = ["+codemode"];
+	if (options.defer) {
+		fs.symlinkSync(path.resolve(extensionDir, "..", "codemode-defer"), path.join(agentDir, "extensions", "codemode-defer"));
+		settings.extensions = ["-builtin:codemode"];
+	}
 	if (Object.keys(settings).length > 0) fs.writeFileSync(path.join(agentDir, "settings.json"), JSON.stringify(settings));
 	fs.writeFileSync(
 		path.join(agentDir, "agents", "tester.md"),

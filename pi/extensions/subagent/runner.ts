@@ -6,6 +6,9 @@ import { addNote, applyEvent, oneLine, type RunState } from "./run.ts";
 
 const STDERR_LIMIT = 20_000;
 const SHUTDOWN_GRACE_MS = 5_000;
+// An interrupt waits until the aborted tool call has cleaned up, and for a remote run also for the
+// slower link, so it gets more time than a plain request.
+const INTERRUPT_MS = 15_000;
 const DIALOG_METHODS = new Set(["select", "confirm", "input", "editor"]);
 // reload-broadcast sets this status before aborting a child to reload it and clears it as the run
 // continues, so an agent_settled while it is set is a pause, not the end of the run.
@@ -27,6 +30,7 @@ export interface RunChildOptions {
 	durable?: boolean;
 }
 
+const fileOf = (stats: RpcResponseRecord) => (stats.data as { sessionFile?: string } | undefined)?.sessionFile;
 const failure = (response: RpcResponseRecord) => (response.success ? undefined : (response.error ?? "failed"));
 
 function dialogTitle(request: RpcExtensionUIRequest): string {
@@ -81,19 +85,56 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 
 	let closing = false;
 	let stopped = false;
+	let interrupting = false;
+	let paused = false;
 	let sawSettled = false;
+	const end = () => {
+		sawSettled = true;
+		closing = true;
+		options.onControls?.(undefined);
+		markSettled();
+	};
 	const whenOpen = async (action: () => Promise<RpcResponseRecord>) =>
 		closing ? "the subagent already finished" : failure(await action());
+	const terminate = () => {
+		if (!child.running) return;
+		addNote(run, "warning", "it did not stop, so it is being killed");
+		onChange();
+		if (child.terminate) return child.terminate();
+		child.closeInput();
+		child.kill("SIGTERM");
+		setTimeout(() => child.kill("SIGKILL"), SHUTDOWN_GRACE_MS).unref();
+	};
+	// pi's own steer waits for the running tool call. Aborting settles the child, which normally ends
+	// the run, so `interrupting` marks that settle as a pause until the new prompt is accepted.
+	const interrupt = async (text: string): Promise<string | undefined> => {
+		if (closing) return "the subagent already finished";
+		if (interrupting) return "another interrupt is still being delivered";
+		interrupting = true;
+		try {
+			const aborted = failure(await child.request({ type: "abort" }, INTERRUPT_MS));
+			if (aborted) return `it did not stop what it is doing (${aborted}); stop() ends it`;
+			const refused = failure(await child.request({ type: "prompt", message: text }, INTERRUPT_MS));
+			if (refused && paused) end();
+			return refused;
+		} finally {
+			interrupting = paused = false;
+		}
+	};
 	const controls: RunControls = {
 		steer: (text) => whenOpen(() => child.request({ type: "steer", message: text }, SHUTDOWN_GRACE_MS)),
+		interrupt,
 		followUp: (text) => whenOpen(() => child.request({ type: "follow_up", message: text }, SHUTDOWN_GRACE_MS)),
-		stop: () =>
-			whenOpen(() => {
-				stopped = true;
-				addNote(run, "warning", "stopped by the user");
-				onChange();
-				return child.request({ type: "abort" }, SHUTDOWN_GRACE_MS);
-			}),
+		stop: async (by = "user") => {
+			if (closing) return "the subagent already finished";
+			stopped = true;
+			run.stoppedBy = by;
+			addNote(run, "warning", by === "agent" ? "stopped by the parent agent" : "stopped by the user");
+			onChange();
+			const refused = failure(await child.request({ type: "abort" }, SHUTDOWN_GRACE_MS));
+			if (refused) terminate();
+			return undefined;
+		},
 	};
 
 	const childOptions: RpcChildOptions = {
@@ -102,11 +143,10 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 		cwd: options.cwd,
 		onEvent: (event) => {
 			applyEvent(run, event);
+			if (event.type === "turn_end" && !run.sessionFile && sessionFile && fs.existsSync(sessionFile)) run.sessionFile = sessionFile;
 			if (event.type === "agent_settled" && !reloading) {
-				sawSettled = true;
-				closing = true;
-				options.onControls?.(undefined);
-				markSettled();
+				if (interrupting && !stopped) paused = true;
+				else end();
 			}
 			onChange();
 		},
@@ -117,6 +157,7 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 	};
 	const child: RpcChannel = options.createChild ? options.createChild(childOptions) : new RpcChild(childOptions);
 
+	let sessionFile: string | undefined;
 	let aborted = false;
 	const onAbort = () => {
 		aborted = true;
@@ -138,14 +179,18 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 		const accepted: RpcResponseRecord = prepared?.resumed
 			? { type: "response", command: "prompt", success: true }
 			: await child.request({ type: "prompt", message: options.prompt });
+		// A killed child cannot say where its session is at the end, and without the file its name
+		// could not be continued, so the path is asked for while it runs.
+		if (accepted.success) void child.request({ type: "get_session_stats" }, SHUTDOWN_GRACE_MS).then((stats) => {
+			sessionFile ??= fileOf(stats);
+		});
 		if (accepted.success) await Promise.race([settled, child.exited]);
 		else run.stderr += `prompt rejected: ${accepted.error ?? "unknown error"}\n`;
 
 		if (child.running) {
-			const stats = await child.request({ type: "get_session_stats" }, SHUTDOWN_GRACE_MS);
-			const sessionFile = (stats.data as { sessionFile?: string } | undefined)?.sessionFile;
-			if (sessionFile && fs.existsSync(sessionFile)) run.sessionFile = sessionFile;
+			sessionFile = fileOf(await child.request({ type: "get_session_stats" }, SHUTDOWN_GRACE_MS)) ?? sessionFile;
 		}
+		if (sessionFile && fs.existsSync(sessionFile)) run.sessionFile = sessionFile;
 		if (!run.sessionFile && prepared?.sessionFile && fs.existsSync(prepared.sessionFile)) run.sessionFile = prepared.sessionFile;
 		child.closeInput();
 		if ((await Promise.race([child.exited, delay(SHUTDOWN_GRACE_MS)])) === undefined) child.kill("SIGTERM");

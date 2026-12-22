@@ -1,9 +1,12 @@
 import { createRun, type RunInit, type RunState } from "./run.ts";
 
+// Each resolves to an error text, or undefined once the child accepted it. `interrupt` is optional
+// because controls made before a /reload that brought it do not have it.
 export interface RunControls {
 	steer(text: string): Promise<string | undefined>;
+	interrupt?(text: string): Promise<string | undefined>;
 	followUp(text: string): Promise<string | undefined>;
-	stop(): Promise<string | undefined>;
+	stop(by?: "user" | "agent"): Promise<string | undefined>;
 }
 
 const MAX_FINISHED = 30;

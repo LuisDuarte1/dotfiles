@@ -18,6 +18,7 @@ import { Container, Markdown, Spacer, Text, truncateToWidth, wrapTextWithAnsi } 
 import { type TProperties, Type } from "typebox";
 import { type AgentConfig, discoverAgents } from "./agents.ts";
 import { loadConfig, resolveSubagentModel } from "./config.ts";
+import { AGENT_DOC, AGENT_GLOBAL, CODEMODE_GLOBALS_EVENT, type CodemodeGlobals, createControlTool } from "./control.ts";
 import { attach, canDefer, type Delivery, detach, RESULT_MESSAGE, type SubagentState, sharedState, track } from "./defer.ts";
 import { forwardDialog } from "./dialogs.ts";
 import { SubagentInspector } from "./inspector.ts";
@@ -48,7 +49,7 @@ const PROGRESS_INTERVAL_MS = 250;
 const LIVE_TRANSCRIPT_LINES = 30;
 // Each local subagent is a whole pi process plus its MCP servers: an unbounded fan-out of 146
 // exhausted RAM and swap and froze the machine. Remote ones cost nothing here, so only local queue.
-const MAX_LOCAL_RUNS = 30;
+const MAX_LOCAL_RUNS = Number(process.env.PI_SUBAGENT_MAX_RUNS) || 30;
 
 interface SubagentDetails {
 	runId?: number;
@@ -231,6 +232,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 			"Names belong to this session; a named subagent runs one task at a time.",
 			"Pass `defer: true` to keep working while it runs: its result arrives as a message, and if you have nothing else to do, end your turn instead of waiting.",
 			`At most ${MAX_LOCAL_RUNS} local subagents run at once; further calls wait for a free slot.`,
+			AGENT_DOC,
 		].join(" "),
 		promptSnippet: "Spawn an isolated subagent for a focused subtask; returns only its final text.",
 		parameters: subagentParameters(transports),
@@ -310,6 +312,8 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				context: params.context,
 			});
 
+			run.where = transport?.param ?? "local";
+
 			const sessionId = ctx.sessionManager.getSessionId();
 			const sessionDir = path.resolve(SESSIONS_ROOT, sessionId);
 			const thread: ThreadDetails | undefined =
@@ -320,7 +324,11 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 			// A deferred run outlives this call and its turn, so Esc no longer reaches it; it is
 			// stopped from /subagents, and ends with the session instead.
 			const controller = deferred ? new AbortController() : undefined;
-			const runSignal = controller?.signal ?? signal;
+			// `own` lets a script stop a run that still waits for a slot and has no child to tell yet.
+			// Such a run ends as "stopped", with a result, where an aborted call throws.
+			const own = new AbortController();
+			const outer = controller?.signal ?? signal;
+			const runSignal = outer ? AbortSignal.any([outer, own.signal]) : own.signal;
 			const report = deferred ? undefined : onUpdate;
 
 			let lastProgress = 0;
@@ -364,12 +372,24 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 					if (!transport) {
 						if (slots.full) {
 							run.activity = `queued behind ${MAX_LOCAL_RUNS} running subagents`;
+							registry.attach(run.id, {
+								steer: async () => "it still waits for a free slot; its task can only be changed once it runs",
+								followUp: async () => "it still waits for a free slot",
+								stop: async (by = "user") => {
+									run.stoppedBy = by;
+									own.abort();
+									return undefined;
+								},
+							});
 							registry.changed();
 						}
 						release = await slots.acquire(runSignal).catch((error) => {
-							run.status = "aborted";
+							run.status = own.signal.aborted ? "stopped" : "aborted";
+							if (own.signal.aborted) return undefined;
 							throw error;
 						});
+						if (own.signal.aborted) return { content: [{ type: "text", text: resultText(run) }], details: details(), usage: run.usage };
+						registry.detach(run.id);
 						run.activity = "starting";
 					}
 					const invocation = getPiInvocation(args);
@@ -568,6 +588,8 @@ export default function (pi: ExtensionAPI) {
 	const { registry } = state;
 	const widget = new SubagentWidget(registry);
 	pi.registerTool(createSubagentTool(pi, state, widget, []));
+	pi.registerTool(createControlTool({ registry, past: pastRuns, load: loadPast }));
+	pi.events.on(CODEMODE_GLOBALS_EVENT, (data) => (data as CodemodeGlobals).register("agent", AGENT_GLOBAL));
 	pi.registerMessageRenderer<SubagentDetails>(RESULT_MESSAGE, (message, { expanded }, theme) => {
 		const text = typeof message.content === "string" ? message.content : message.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 		const body = text.replace(/^Deferred subagent [^\n]*\n\n/, "");

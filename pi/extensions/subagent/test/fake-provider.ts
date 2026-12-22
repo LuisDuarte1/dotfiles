@@ -116,6 +116,7 @@ export default function (pi: ExtensionAPI) {
 				if (prompt.startsWith("Deferred subagent")) return reply(m, [{ type: "text", text: `parent got: ${prompt}` }]);
 				const answered = messages.slice(lastUser).filter((x) => x.role === "toolResult").map(textOf);
 				if (answered.length > 0) return reply(m, [{ type: "text", text: `parent saw: ${answered.at(-1)}` }]);
+				if (prompt.startsWith("script:")) return reply(m, [call("codemode", { code: prompt.slice("script:".length) })]);
 				const agent = /AGENT=(\S+)/.exec(prompt)?.[1] ?? "tester";
 				const override = /MODEL=(\S+)/.exec(prompt)?.[1];
 				const name = /NAME=(\S+)/.exec(prompt)?.[1];
@@ -163,6 +164,9 @@ export default function (pi: ExtensionAPI) {
 				return reply(m, [], { stopReason: "error", errorMessage: "boom from fake child" });
 			}
 			const sleep = /SLEEP(\d+)/.exec(task)?.[1];
+			// Blocks the whole child process, so it answers neither an abort nor SIGTERM, and only the
+			// first run of a thread hangs, so continuing it can be tested.
+			if (task.includes("HANG") && users.length === 1 && results.length > 0) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
 			const wantsConfirm = task.includes("CONFIRM");
 			if (results.length === 0 && sleep) {
 				return reply(m, [

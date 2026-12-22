@@ -5,6 +5,7 @@ export type RunStatus = "running" | "done" | "error" | "aborted" | "stopped";
 
 interface ItemBase {
 	rev: number;
+	at?: number;
 }
 export interface TextItem extends ItemBase {
 	kind: "text" | "thinking";
@@ -17,6 +18,9 @@ export interface ToolItem extends ItemBase {
 	args: string;
 	output: string;
 	state: "pending" | "running" | "done" | "error";
+	startedAt?: number;
+	outputAt?: number;
+	endedAt?: number;
 }
 export interface UserItem extends ItemBase {
 	kind: "user";
@@ -52,6 +56,14 @@ export interface RunState {
 	stderr: string;
 	sawPrompt: boolean;
 	blocks?: Map<number, TranscriptItem>;
+	// Optional because a /reload hands runs made by older code to this one, and those lack them:
+	// when events happened, where the run is, and what the parent agent (not the user) did to it.
+	eventAt?: number;
+	activityAt?: number;
+	outputAt?: number;
+	where?: string;
+	agentSteers?: string[];
+	stoppedBy?: "user" | "agent";
 }
 
 const MAX_ITEMS = 400;
@@ -161,6 +173,7 @@ function messageText(message: Message): string {
 }
 
 function push<T extends TranscriptItem>(run: RunState, item: T): T {
+	item.at ??= run.eventAt ?? Date.now();
 	run.transcript.push(item);
 	if (run.transcript.length > MAX_ITEMS) run.transcript.splice(0, run.transcript.length - MAX_ITEMS);
 	return item;
@@ -196,7 +209,21 @@ function itemsFromMessage(run: RunState, message: AssistantMessage): void {
 
 // Mutates `run` in place: the inspector and tool row re-read it on every render, so
 // copying a transcript of hundreds of items per streamed delta would be wasted work.
-export function applyEvent(run: RunState, event: JsonAgentSessionEvent): RunState {
+export function applyEvent(run: RunState, event: JsonAgentSessionEvent, now = Date.now()): RunState {
+	const activity = run.activity;
+	run.eventAt = now;
+	reduce(run, event, now);
+	if (run.activity !== activity) run.activityAt = now;
+	return run;
+}
+
+function setOutput(item: ToolItem, output: string, now: number): void {
+	const clipped = clipTail(output, MAX_TOOL_OUTPUT);
+	if (clipped !== item.output) item.outputAt = now;
+	item.output = clipped;
+}
+
+function reduce(run: RunState, event: JsonAgentSessionEvent, now: number): void {
 	switch (event.type) {
 		case "message_start":
 			if (event.message.role === "assistant") {
@@ -207,6 +234,7 @@ export function applyEvent(run: RunState, event: JsonAgentSessionEvent): RunStat
 		case "message_update": {
 			const e = event.assistantMessageEvent;
 			const blocks = (run.blocks ??= new Map());
+			run.outputAt = now;
 			if (e.type === "text_start" || e.type === "thinking_start") {
 				const kind = e.type === "text_start" ? "text" : "thinking";
 				blocks.set(e.contentIndex, push(run, { kind, text: "", rev: 0 }));
@@ -255,8 +283,9 @@ export function applyEvent(run: RunState, event: JsonAgentSessionEvent): RunStat
 				}
 			} else if (message.role === "toolResult") {
 				const item = toolFor(run, message.toolCallId, message.toolName, {});
-				item.output = clipTail(messageText(message), MAX_TOOL_OUTPUT);
+				setOutput(item, messageText(message), now);
 				item.state = message.isError ? "error" : "done";
+				item.endedAt ??= now;
 				item.rev++;
 			}
 			break;
@@ -264,20 +293,22 @@ export function applyEvent(run: RunState, event: JsonAgentSessionEvent): RunStat
 		case "tool_execution_start": {
 			const item = toolFor(run, event.toolCallId, event.toolName, event.args);
 			item.state = "running";
+			item.startedAt = now;
 			item.rev++;
 			run.activity = `${event.toolName}: ${summarizeArgs(event.toolName, event.args)}`;
 			break;
 		}
 		case "tool_execution_update": {
 			const item = toolFor(run, event.toolCallId, event.toolName, event.args);
-			item.output = clipTail(toolResultText(event.partialResult), MAX_TOOL_OUTPUT);
+			setOutput(item, toolResultText(event.partialResult), now);
 			item.rev++;
 			break;
 		}
 		case "tool_execution_end": {
 			const item = toolFor(run, event.toolCallId, event.toolName, {});
-			item.output = clipTail(toolResultText(event.result), MAX_TOOL_OUTPUT);
+			setOutput(item, toolResultText(event.result), now);
 			item.state = event.isError ? "error" : "done";
+			item.endedAt = now;
 			item.rev++;
 			run.activity = "waiting for model";
 			break;
@@ -306,7 +337,6 @@ export function applyEvent(run: RunState, event: JsonAgentSessionEvent): RunStat
 			run.activity = "settled";
 			break;
 	}
-	return run;
 }
 
 export function addNote(run: RunState, level: NoteItem["level"], text: string): void {
@@ -316,6 +346,7 @@ export function addNote(run: RunState, level: NoteItem["level"], text: string): 
 interface SessionEntry {
 	type?: string;
 	id?: string;
+	timestamp?: string;
 	message?: Message;
 }
 
@@ -340,6 +371,8 @@ export function replaySession(run: RunState, jsonl: string, after?: string): Run
 	const entries = parseEntries(jsonl);
 	const start = after === undefined ? 0 : entries.findIndex((entry) => entry.id === after) + 1;
 	for (const entry of entries.slice(start)) {
+		const at = Date.parse(entry.timestamp ?? "") || Date.now();
+		run.eventAt = at;
 		if (entry.type === "compaction") {
 			addNote(run, "info", "context compacted");
 			continue;
@@ -347,11 +380,11 @@ export function replaySession(run: RunState, jsonl: string, after?: string): Run
 		if (entry.type !== "message" || !entry.message) continue;
 		const message = entry.message;
 		if (message.role === "assistant") {
-			applyEvent(run, { type: "message_start", message });
-			applyEvent(run, { type: "message_end", message });
+			applyEvent(run, { type: "message_start", message }, at);
+			applyEvent(run, { type: "message_end", message }, at);
 			run.turns++;
 		} else if (message.role === "user" || message.role === "toolResult") {
-			applyEvent(run, { type: "message_end", message });
+			applyEvent(run, { type: "message_end", message }, at);
 		}
 	}
 	run.activity = "";
@@ -391,6 +424,8 @@ export function runStats(run: RunState, now = Date.now()): string {
 	return parts.filter(Boolean).join(" · ");
 }
 
+const steerList = (steers: string[]) => steers.map((steer) => `- ${oneLine(steer, 500)}`).join("\n");
+
 // The parent model only sees this text, so it must learn about user steering or a
 // user stop here; otherwise it may "fix" a deliberate change of direction.
 export function resultText(run: RunState): string {
@@ -400,11 +435,14 @@ export function resultText(run: RunState): string {
 		text = output || "(no output)";
 	} else if (run.status === "stopped") {
 		const turns = `${run.turns} turn${run.turns === 1 ? "" : "s"}`;
-		text = `Stopped by the user after ${turns}.${output ? ` Partial output:\n\n${output}` : " No output yet."}`;
+		const by = run.stoppedBy === "agent" ? "at your request" : "by the user";
+		text = `Stopped ${by} after ${turns}.${output ? ` Partial output:\n\n${output}` : " No output yet."}`;
 	} else {
 		text = `Subagent ${run.status}: ${run.lastAssistant?.errorMessage || run.stderr.trim() || output || "no output"}`;
 	}
-	if (run.steers.length === 0) return text;
-	const steers = run.steers.map((steer) => `- ${oneLine(steer, 500)}`).join("\n");
-	return `${text}\n\n---\nThe user sent this subagent extra instructions while it ran:\n${steers}`;
+	const own = new Set(run.agentSteers);
+	const [yours, users] = [run.steers.filter((steer) => own.has(steer)), run.steers.filter((steer) => !own.has(steer))];
+	if (yours.length > 0) text += `\n\n---\nYou steered this subagent while it ran:\n${steerList(yours)}`;
+	if (users.length > 0) text += `\n\n---\nThe user sent this subagent extra instructions while it ran:\n${steerList(users)}`;
+	return text;
 }

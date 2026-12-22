@@ -37,6 +37,9 @@ export interface RpcChannel {
 	respondUi(id: string, body: UiResponseBody): void;
 	closeInput(): void;
 	kill(signal: NodeJS.Signals): void;
+	// Ends a child that does not react to an abort. Without it the runner closes the input and then
+	// sends SIGTERM and SIGKILL, which for a durable child would only detach from it.
+	terminate?(): void;
 	prepare?(): Promise<{ resumed: boolean; sessionFile?: string }>;
 }
 
