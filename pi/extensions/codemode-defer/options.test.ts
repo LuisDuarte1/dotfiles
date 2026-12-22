@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { scriptLabel, takeDeferOption } from "./options.ts";
+import { scriptLabel, takeDeferOption, withGlobals } from "./options.ts";
+
+test("globals go before the first code, after an options line, without moving lines", () => {
+	assert.equal(withGlobals("return 1;", ["a();", "b();"]), "a();b();return 1;");
+	assert.equal(withGlobals('// @options: {"timeout_ms":5}\nreturn 1;', ["a();"]), '// @options: {"timeout_ms":5}\na();return 1;');
+	assert.equal(withGlobals("//\nreturn 1;", []), "//\nreturn 1;");
+	assert.equal(withGlobals("// only a comment", ["a();"]), "// only a comment");
+});
 
 test("defer leaves the options line, keeping the other options and the line count", () => {
 	assert.deepEqual(takeDeferOption('// @options: {"defer": true}\nreturn 1;'), { code: "//\nreturn 1;", defer: true });

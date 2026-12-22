@@ -21,6 +21,17 @@ export function takeDeferOption(code: string): { code: string; defer: boolean } 
 	return { code: `${line}\n${body}`, defer };
 }
 
+// The globals go in front of the first line of code, after an options line, which has to stay first;
+// adding no line of their own keeps the line numbers in a script's errors right.
+export function withGlobals(code: string, globals: Iterable<string>): string {
+	const prelude = [...globals].join("");
+	if (!prelude) return code;
+	const newline = code.indexOf("\n");
+	const first = newline === -1 ? code : code.slice(0, newline);
+	if (!first.trimStart().startsWith("//")) return prelude + code;
+	return newline === -1 ? code : `${first}\n${prelude}${code.slice(newline + 1)}`;
+}
+
 export function scriptLabel(code: string, max = 80): string {
 	const line = code.split("\n").find((l) => l.trim() !== "" && !/^\s*\/\/\s*(@options:.*)?$/.test(l))?.trim() ?? "(empty script)";
 	return line.length > max ? `${line.slice(0, max - 1)}…` : line;

@@ -27,12 +27,15 @@ import {
 	sharedState,
 	touched,
 } from "./jobs.ts";
-import { scriptLabel, takeDeferOption } from "./options.ts";
+import { scriptLabel, takeDeferOption, withGlobals } from "./options.ts";
 import { JobsInspector } from "./inspector.ts";
 import { elapsed, resultLines, scriptOutput } from "./render.ts";
 import { JobsWidget } from "./widget.ts";
 
 const MAX_JOBS = 6;
+// Other extensions add globals to every script by answering this event at session start with
+// `register(name, code)`; the code is one line that sets a property of globalThis.
+const GLOBALS_EVENT = "codemode:globals";
 // Every deferred script holds one of codemode's process-wide workers (2 by default) until it
 // ends, so foreground scripts get two more than the jobs can take.
 process.env.PI_CODEMODE_MAX_WORKERS ??= String(MAX_JOBS + 2);
@@ -148,13 +151,13 @@ function errorDelivery(job: Job, error: unknown): Delivery {
 	};
 }
 
-function withDefer(definition: CodemodeDefinition, state: DeferState): CodemodeDefinition {
+function withDefer(definition: CodemodeDefinition, state: DeferState, globals: Map<string, string>): CodemodeDefinition {
 	return {
 		...definition,
 		description: `${definition.description}\n${DEFER_DOC}`,
 		async execute(toolCallId, params, signal, onUpdate, ctx) {
 			const { code, defer } = takeDeferOption(params.code);
-			const input = { ...params, code };
+			const input = { ...params, code: withGlobals(code, globals.values()) };
 			if (!defer) return definition.execute(toolCallId, input, signal, onUpdate, ctx);
 			if (!canDefer(ctx.mode)) {
 				const result = await definition.execute(toolCallId, input, signal, onUpdate, ctx);
@@ -198,13 +201,14 @@ function withDefer(definition: CodemodeDefinition, state: DeferState): CodemodeD
 export default function codemodeDefer(pi: ExtensionAPI) {
 	const state = sharedState();
 	const widget = new JobsWidget(state);
+	const globals = new Map<string, string>();
 	// Upstream's options call pi when a running script needs it (store writes, tool lookups); after
 	// a reload that must be the live instance, while registration stays on this one.
 	const live = () => state.pi ?? pi;
 	const proxy = new Proxy(pi, {
 		get(target, prop) {
 			if (prop === "registerTool") {
-				return (definition: CodemodeDefinition) => target.registerTool(withDefer(definition, state) as unknown as ToolDefinition);
+				return (definition: CodemodeDefinition) => target.registerTool(withDefer(definition, state, globals) as unknown as ToolDefinition);
 			}
 			if (prop === "on") return target.on.bind(target);
 			const current = live();
@@ -310,6 +314,7 @@ export default function codemodeDefer(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_event, ctx) => {
+		pi.events.emit(GLOBALS_EVENT, { register: (name: string, code: string) => void globals.set(name, code) });
 		widget.bind(ctx);
 		attach(state, pi, ctx.sessionManager.getSessionId());
 		// Ids restart with the process, so a resumed session would hand out cm-1 again next to

@@ -52,6 +52,7 @@ All overlay paths are optional; with none present everything behaves as standalo
 | `~/.pi/agent/review.d/*.md` | `/review-branch-code` prompt | Global review add-ons: slug, precheck, extra passes, aggregation rules |
 | `pi.events` `subagent:transports` | `subagent` extension | At session start, `register({ param, schema, label, createChild, durable })` adds a way to run subagents |
 | `pi.events` `auto-retry:{scheduled,retrying,reset}` | `auto-retry` extension | `scheduled` carries `waitFor(promise)` so a listener can prepare the retried request |
+| `pi.events` `codemode:globals` | `codemode-defer` extension | At session start, `register(name, code)` puts one line of code, which sets a property of `globalThis`, in front of every script |
 | `pi.events` `jobs:running` | `inhibit` extension | `{ source, running }`: a source's count of work running outside a turn; the sleep lock holds while any source is above 0 |
 | `~/.local/share/dotfiles` | `home-manager/` | Link to this checkout, made by `install.sh`, so the checkout can live anywhere |
 
