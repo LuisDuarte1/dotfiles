@@ -1,11 +1,3 @@
 {
-  "mcpServers": {
-    "chrome-devtools": {
-      "command": "chrome-devtools-mcp",
-      "args": [
-        "--autoConnect",
-        "--no-usage-statistics"
-      ]
-    }
-  }
+  "mcpServers": {}
 }

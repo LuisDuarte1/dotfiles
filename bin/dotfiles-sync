@@ -27,7 +27,7 @@ Usage: dotfiles-sync [OPTIONS]
 Link pi resources and render the config files that tools rewrite at
 runtime. Safe to re-run; install.sh calls it, and so can overlays.
 
-Links every entry of pi/extensions and pi/agents into ~/.pi/agent/
+Links every entry of pi/{extensions,agents,prompts,mcp-profiles} into ~/.pi/agent/
 (real dirs, so overlays can add their own entries) and prunes dangling
 links there.
 
@@ -105,6 +105,7 @@ write_file() {
 link_entries "$DOTFILES_DIR/pi/extensions" "$PI_DIR/extensions"
 link_entries "$DOTFILES_DIR/pi/agents" "$PI_DIR/agents"
 link_entries "$DOTFILES_DIR/pi/prompts" "$PI_DIR/prompts"
+link_entries "$DOTFILES_DIR/pi/mcp-profiles" "$PI_DIR/mcp-profiles"
 
 # Pi expands ~ and canonicalizes via realpathSync, so these paths stay
 # stable across nix store rebuilds.

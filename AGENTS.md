@@ -47,7 +47,7 @@ All overlay paths are optional; with none present everything behaves as standalo
 | `$OVERLAY/hooks/pi-auth` | `hypr/agent-layout`, `bin/solve-mr-comments` | Executable: `check` (exit 0 = valid), `login [--force]` (interactive), `env` (prints `export` lines) |
 | `~/.pi/agent/{extensions,agents}/*` | pi | Real dirs; `dotfiles-sync` links this repo's entries and prunes dangling links, overlays link their own |
 | `~/.pi/agent/models.json` | pi | Not shipped here; an overlay may provide one |
-| `~/.pi/agent/mcp-profiles/*.json` | `mcp-profiles` extension | `--mcp-profile <name>` adds that file's `mcpServers` for the run |
+| `~/.pi/agent/mcp-profiles/*.json` | `mcp-profiles` extension | `--mcp-profile <name>` adds that file's `mcpServers` for the run. `dotfiles-sync` links this repo's `browser` (chrome-devtools), overlays link their own |
 | `~/.pi/agent/subagent.json` | `subagent` extension | `{ "defaultModel": "p/m", "agentModels": { "<agent>": "p/m" } }` |
 | `~/.pi/agent/review.d/*.md` | `/review-branch-code` prompt | Global review add-ons: slug, precheck, extra passes, aggregation rules |
 | `pi.events` `subagent:transports` | `subagent` extension | At session start, `register({ param, schema, label, createChild, durable })` adds a way to run subagents |
