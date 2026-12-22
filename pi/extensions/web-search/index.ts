@@ -49,8 +49,8 @@ export default function webSearchExtension(pi: ExtensionAPI): void {
 		for (const key of record.keys) rawRecords.set(key, record);
 	};
 
-	// Always loaded so old search sessions replay safely; searching itself stays opt-in
-	// behind this flag because native search costs money and mutates provider payloads.
+	// Where it is enabled it loads for every run, so old search sessions replay safely; searching
+	// itself stays behind this flag, because it costs money and mutates provider payloads.
 	pi.registerFlag("web-search", {
 		description: "Enable provider-native web search for this run",
 		type: "boolean",

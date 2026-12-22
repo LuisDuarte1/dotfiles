@@ -8,7 +8,8 @@
     "+codemode"
   ],
   "extensions": [
-    "-builtin:codemode"
+    "-builtin:codemode",
+    "-extensions/web-search/index.ts"
   ],
   "lastChangelogVersion": "0.78.1",
   "enabledModels": [

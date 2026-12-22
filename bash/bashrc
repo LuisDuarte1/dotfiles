@@ -193,13 +193,6 @@ export PSQL_PAGER='pspg'
 # go bins
 export PATH=$PATH:$HOME/go/bin
 
-# pi-web enables provider-native web search for this invocation; the extension is
-# always loaded (so old search sessions replay safely) but searching is opt-in.
-pi-web() {
-    pi --web-search "$@"
-}
-export -f pi-web
-
 # Fetch and switch to a branch in a shallow clone: register the branch with
 # the remote, fetch it shallowly, then switch to it.
 getbranch() {
