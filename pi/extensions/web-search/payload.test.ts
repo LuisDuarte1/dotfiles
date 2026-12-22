@@ -64,6 +64,29 @@ test("rewrites only the OpenAI web search function schema", () => {
 	assert.deepEqual(payload, original);
 });
 
+test("moves the OpenAI search out of additional_tools, where the API ignores it", () => {
+	const read = { type: "function", name: "read", parameters: { type: "object" } };
+	const search = { type: "function", name: "web_search", parameters: { type: "object" }, strict: false };
+	const user = { role: "user", content: "hi" };
+	const payload = {
+		input: [
+			{ type: "additional_tools", role: "developer", tools: [read, search] },
+			user,
+			{ type: "additional_tools", role: "developer", tools: [search] },
+		],
+	};
+	const original = structuredClone(payload);
+
+	assert.deepEqual(rewriteWebSearchPayload(payload, "openai"), {
+		input: [{ type: "additional_tools", role: "developer", tools: [read] }, user],
+		tools: [{ type: "web_search" }],
+	});
+	assert.deepEqual(payload, original);
+
+	const without = { input: [{ type: "additional_tools", role: "developer", tools: [read] }, user] };
+	assert.equal(rewriteWebSearchPayload(without, "openai"), without);
+});
+
 test("leaves native and unrelated tool descriptors unchanged", () => {
 	const anthropicPayload = {
 		tools: [{ type: "web_search_20250305", name: "web_search" }, { name: "read", input_schema: {} }],
