@@ -1,0 +1,6 @@
+[Unit]
+Description=Stop idle Bazel servers when available memory is low
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/bazel-sweep

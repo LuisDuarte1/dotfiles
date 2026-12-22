@@ -1,0 +1,121 @@
+#!/bin/bash
+set -euo pipefail
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+YELLOW='\033[1;33m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+info()    { echo -e "${BLUE}$*${NC}"; }
+success() { echo -e "${GREEN}$*${NC}"; }
+warn()    { echo -e "${YELLOW}$*${NC}"; }
+error()   { echo -e "${RED}Error: $*${NC}" >&2; }
+
+check_dependency() {
+    if ! command -v "$1" &>/dev/null; then
+        error "'$1' is not installed. Please install it first."
+        exit 1
+    fi
+}
+
+show_help() {
+    cat <<'EOF'
+Usage: bazel-sweep [OPTIONS]
+
+When available memory is low, stop idle Bazel servers, longest idle first,
+until enough memory is available again. A server with a connected client is
+running a command and is never stopped. bazel-sweep.timer runs this every
+minute.
+
+Options:
+  --below GIB       Act only while less than GIB is available (default: 8)
+  --idle MINUTES    Stop only servers idle for at least MINUTES (default: 3)
+  -n, --dry-run     List what would be stopped, whatever the available memory
+  -h, --help        Show this help
+
+Examples:
+  bazel-sweep --dry-run
+  bazel-sweep --below 999 --idle 10    # stop everything idle for 10+ minutes
+EOF
+}
+
+below=8
+idle=3
+dry_run=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --below)      below="${2:-}"; shift 2 || { error "--below needs a value"; exit 1; } ;;
+        --idle)       idle="${2:-}"; shift 2 || { error "--idle needs a value"; exit 1; } ;;
+        --dry-run|-n) dry_run=1; shift ;;
+        --help|-h)    show_help; exit 0 ;;
+        *)            error "Unknown option: $1"; show_help; exit 1 ;;
+    esac
+done
+if [[ ! "$below" =~ ^[0-9]+$ || ! "$idle" =~ ^[0-9]+$ ]]; then
+    error "--below and --idle take whole numbers"
+    exit 1
+fi
+
+check_dependency ss
+
+memory_is_low() {
+    (( $(awk '/^MemAvailable:/ {print $2}' /proc/meminfo) < below * 1024 * 1024 ))
+}
+
+# Prints the output base of a live Bazel server, and fails for any other java process.
+# The pid file must agree, or the output base now belongs to a newer server.
+output_base_of() {
+    local base
+    base=$(tr '\0' '\n' 2>/dev/null < "/proc/$1/cmdline" | sed -n 's/^--output_base=//p' | head -n1) || return 1
+    [[ -n "$base" && "$(cat "$base/server/server.pid.txt" 2>/dev/null)" == "$1" ]] || return 1
+    echo "$base"
+}
+
+# Low CPU cannot tell an idle server from one waiting on remote actions, but a client stays
+# connected for its whole command. If the port or ss cannot be read, assume it is busy.
+is_busy() {
+    local port clients
+    port=$(cat "$1/server/command_port" 2>/dev/null) && [[ -n "$port" ]] || return 0
+    clients=$(ss -Htn state established "dst $port" 2>/dev/null) || return 0
+    [[ -n "$clients" ]]
+}
+
+idle_seconds() {
+    local last
+    last=$(stat -Lc %Y "$1/java.log" "$1/command.profile.gz" 2>/dev/null | sort -n | tail -n1) || true
+    [[ -n "$last" ]] || return 1
+    echo $(( $(date +%s) - last ))
+}
+
+if (( ! dry_run )) && ! memory_is_low; then
+    exit 0
+fi
+
+servers=()
+for pid in $(pgrep -u "$UID" -x java || true); do
+    base=$(output_base_of "$pid") || continue
+    is_busy "$base" && continue
+    secs=$(idle_seconds "$base") || continue
+    (( secs >= idle * 60 )) && servers+=("$secs $pid $base")
+done
+[[ ${#servers[@]} -gt 0 ]] || exit 0
+
+while read -r secs pid base; do
+    workspace=$(readlink "/proc/$pid/cwd") || continue
+    size=$(awk '/^Vm(RSS|Swap):/ {kb += $2} END {printf "%d", kb / 1024}' "/proc/$pid/status" 2>/dev/null) || continue
+    label="$workspace (idle $(( secs / 60 ))m, ${size}M)"
+    if (( dry_run )); then
+        info "Would stop $label"
+        continue
+    fi
+    memory_is_low || break
+    is_busy "$base" && continue
+    kill -TERM "$pid" 2>/dev/null || continue
+    if timeout 15 tail --pid="$pid" -f /dev/null; then
+        success "Stopped $label"
+    else
+        warn "Still stopping after 15s: $label"
+    fi
+done < <(printf '%s\n' "${servers[@]}" | sort -rn)

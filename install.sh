@@ -196,6 +196,7 @@ ln -sf "$(pwd)/bin/pi-update" ~/.local/bin/pi-update
 ln -sf "$(pwd)/bin/validate-review-plan" ~/.local/bin/validate-review-plan
 ln -sf "$(pwd)/bin/reset-camera" ~/.local/bin/reset-camera
 ln -sf "$(pwd)/bin/ci-wait" ~/.local/bin/ci-wait
+ln -sf "$(pwd)/bin/bazel-sweep" ~/.local/bin/bazel-sweep
 # Sandbox-only provisioning (xonsh for bg_do). A no-op on NixOS -- there xonsh comes from this
 # repo's flake.nix -- and a sandbox's own dotfiles bootstrap calls it directly.
 ln -sf "$(pwd)/bin/sandbox-provision" ~/.local/bin/sandbox-provision
@@ -204,9 +205,11 @@ ln -sf "$(pwd)/bin/sandbox-provision" ~/.local/bin/sandbox-provision
 mkdir -p ~/.config/systemd/user
 ln -sf "$(pwd)/systemd/pi-update.service" ~/.config/systemd/user/pi-update.service
 ln -sf "$(pwd)/systemd/pi-update.timer" ~/.config/systemd/user/pi-update.timer
+ln -sf "$(pwd)/systemd/bazel-sweep.service" ~/.config/systemd/user/bazel-sweep.service
+ln -sf "$(pwd)/systemd/bazel-sweep.timer" ~/.config/systemd/user/bazel-sweep.timer
 ln -sf "$(pwd)/systemd/agent.slice" ~/.config/systemd/user/agent.slice
 systemctl --user daemon-reload
-systemctl --user enable --now pi-update.timer
+systemctl --user enable --now pi-update.timer bazel-sweep.timer
 
 # Only the system manager can exempt the metrics daemons from the kernel OOM killer; the stamp
 # restarts them (one sudo prompt) only when a unit, a config or a binary has changed.
