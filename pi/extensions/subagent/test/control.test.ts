@@ -160,6 +160,23 @@ test("steering a finished or unknown subagent is an error that says so, and a sc
 	}
 });
 
+test("subagents that a background script calls one after the other each keep their thread", async () => {
+	const session = new RpcSession(sandbox);
+	try {
+		await session.prompt(
+			'script:// @options: {"defer": true}\nfor (const name of ["one", "two"]) await tools.subagent({ name, agent: "tester", task: "SLEEP2 first" });\nreturn "both";',
+		);
+		await running(session, "one"); // its turns are what makes pi restart the numbering of nested calls
+		await session.waitFor((e) => e.type === "message_end" && e.message.role === "custom" && e.message.customType === "codemode-result");
+		const seen = session.events.findIndex((e) => e.type === "message_end" && e.message.customType === "codemode-result");
+		await session.waitFor(() => session.events.slice(seen).some((e) => e.type === "agent_settled"));
+		const again = await session.prompt("delegate NAME=one second");
+		assert.match(contentText(again.result.content), /child done; users=\["second"\]\n\n\[subagent "one" · continued, prompt 2\]/);
+	} finally {
+		await session.close();
+	}
+});
+
 test("a fork starts from a copy, and leaves the original alone", async () => {
 	const session = new RpcSession(sandbox);
 	try {

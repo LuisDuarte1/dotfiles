@@ -311,10 +311,14 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 			// Nothing above may await: the liveNamed check and this create must be atomic, or two
 			// parallel calls with one name would both resume the same session file.
 			widget.bind(ctx);
+			// Pi numbers nested calls "<parent>/<n>" and starts again once the parent's turn has ended, so a
+			// background script reuses ids, and each run would replace the record of the one before.
+			const nested = toolCallId.includes("/");
+			const callId = nested ? `${toolCallId}@${Date.now().toString(36)}` : toolCallId;
 			const run = registry.create({
 				task: params.task,
 				name,
-				callId: toolCallId,
+				callId,
 				agent: transport ? transport.label(transportValue, agentName) : agentName,
 				model: subagentModel,
 				context: params.context,
@@ -428,7 +432,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 					registry.finish(run);
 					// Pi gives nested calls the id "<parent>/<n>", and only those lack a tool result
 					// in the transcript, so only they need the entry that keeps their thread.
-					if (toolCallId.includes("/")) (state.pi ?? pi).appendEntry(RUN_ENTRY, { callId: toolCallId, details: details() });
+					if (nested) (state.pi ?? pi).appendEntry(RUN_ENTRY, { callId, details: details() });
 					if (tmp) await fs.promises.rm(tmp.dir, { recursive: true, force: true }).catch(() => {});
 				}
 
@@ -453,13 +457,13 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				(result): Delivery => ({
 					sessionId,
 					content: `Deferred subagent ${ref} finished (${run.status}):\n\n${result.content[0]?.type === "text" ? result.content[0].text : ""}`,
-					details: { ...result.details, deferred: true, callId: toolCallId },
+					details: { ...result.details, deferred: true, callId },
 					usage: usageRecord(run),
 				}),
 				(error): Delivery => ({
 					sessionId,
 					content: `Deferred subagent ${ref} failed: ${error instanceof Error ? error.message : String(error)}`,
-					details: { ...details(), deferred: true, callId: toolCallId },
+					details: { ...details(), deferred: true, callId },
 					usage: usageRecord(run),
 				}),
 			);
@@ -471,7 +475,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 						text: `Deferred as subagent ${ref}: its result arrives as a message when it ends, and starts a new turn if yours has ended. Continue with other work, or end your turn if there is none.`,
 					},
 				],
-				details: { ...details(), deferred: true, callId: toolCallId },
+				details: { ...details(), deferred: true, callId },
 			};
 		},
 
