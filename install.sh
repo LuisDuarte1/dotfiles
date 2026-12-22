@@ -197,6 +197,8 @@ ln -sf "$(pwd)/bin/validate-review-plan" ~/.local/bin/validate-review-plan
 ln -sf "$(pwd)/bin/reset-camera" ~/.local/bin/reset-camera
 ln -sf "$(pwd)/bin/ci-wait" ~/.local/bin/ci-wait
 ln -sf "$(pwd)/bin/bazel-sweep" ~/.local/bin/bazel-sweep
+ln -sf "$(pwd)/bin/orch-check" ~/.local/bin/orch-check
+ln -sf "$(pwd)/bin/orch-land" ~/.local/bin/orch-land
 # Sandbox-only provisioning (xonsh for bg_do). A no-op on NixOS -- there xonsh comes from this
 # repo's flake.nix -- and a sandbox's own dotfiles bootstrap calls it directly.
 ln -sf "$(pwd)/bin/sandbox-provision" ~/.local/bin/sandbox-provision

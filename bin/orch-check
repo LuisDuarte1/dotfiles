@@ -1,0 +1,210 @@
+#!/bin/bash
+set -euo pipefail
+
+# Colors for output
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+BLUE='\033[0;34m'
+NC='\033[0m'
+
+info()    { echo -e "${BLUE}$*${NC}"; }
+success() { echo -e "${GREEN}$*${NC}"; }
+error()   { echo -e "${RED}Error: $*${NC}" >&2; }
+
+check_dependency() {
+    if ! command -v "$1" &>/dev/null; then
+        error "'$1' is not installed. Please install it first."
+        exit 2
+    fi
+}
+
+show_help() {
+    cat <<'HELP'
+Usage: orch-check [OPTIONS]
+
+Fast feedback on a change: format the changed files in place, then run one of
+the repo's commands and print only its first errors.
+
+The commands come from ~/.pi/agent/orchestrator.d/<repo>.json, where <repo> is
+the origin URL with dashes (github.com-owner-name). Keys:
+  format   A command, or an object of glob -> command. {files} is replaced by
+           the changed files; the command is skipped when none match.
+  check    Compile and lint.            test      The tests.
+  measure  Benchmarks or similar.       base      Branch the work lands on.
+  slots    Commands that may run at once in this repo (default 3).
+Commands run in the worktree with ORCH_FILES (changed files, one per line) and
+ORCH_BASE set.
+
+Options:
+  --dir DIR     Worktree to work in (default: the current directory)
+  --base REF    Compare with REF instead of the configured base
+  --step STEP   format, check (default), test or measure
+  --log FILE    Full output (default: under ~/.cache/orchestrator/logs)
+  --repo-id     Print <repo> and exit
+  -h, --help    Show this help
+
+Exit status: the command's own, or 2 for a usage or config error.
+
+Examples:
+  orch-check
+  orch-check --dir ~/src/app-fix --step test
+HELP
+}
+
+dir="$PWD" base="" step="check" log="" print_id=0
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --dir)     dir="$2"; shift 2 ;;
+        --base)    base="$2"; shift 2 ;;
+        --step)    step="$2"; shift 2 ;;
+        --log)     log="$2"; shift 2 ;;
+        --repo-id) print_id=1; shift ;;
+        --help|-h) show_help; exit 0 ;;
+        *)         error "Unknown option: $1"; show_help; exit 2 ;;
+    esac
+done
+
+check_dependency git
+check_dependency jq
+check_dependency flock
+
+STATE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/orchestrator"
+CONFIG_DIR="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/orchestrator.d"
+
+top=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || { error "$dir is not a git worktree"; exit 2; }
+cd "$top"
+
+# The origin URL names the repo, so clones and worktrees of it share one config and one set of
+# slots; without an origin it is the main checkout's directory name.
+repo_id() {
+    local url
+    url=$(git config --get remote.origin.url || true)
+    if [[ -n "$url" ]]; then
+        url=${url#*://}; url=${url#*@}; url=${url%/}; url=${url%.git}
+    else
+        url=$(basename "$(dirname "$(git rev-parse --path-format=absolute --git-common-dir)")")
+    fi
+    printf '%s\n' "$url" | sed 's/[^A-Za-z0-9._-]\{1,\}/-/g'
+}
+
+repo=$(repo_id)
+[[ "$print_id" -eq 1 ]] && { echo "$repo"; exit 0; }
+config="$CONFIG_DIR/$repo.json"
+[[ -f "$config" ]] || { error "no config for this repo: $config (see orch-check --help)"; exit 2; }
+jq empty "$config" 2>/dev/null || { error "$config is not valid JSON"; exit 2; }
+
+[[ -n "$base" ]] || base=$(jq -r '.base // empty' "$config")
+[[ -n "$base" ]] || { error "$config has no base"; exit 2; }
+git rev-parse -q --verify "$base^{commit}" >/dev/null || { error "base $base does not exist here"; exit 2; }
+
+[[ -n "$log" ]] || log="$STATE_DIR/logs/$repo/$(basename "$top")-$step.log"
+mkdir -p "$(dirname "$log")"
+: > "$log"
+
+changed_files() {
+    { git diff --name-only --diff-filter=d "$(git merge-base "$base" HEAD)"; git ls-files -o --exclude-standard; } | sort -u
+}
+
+expand() {
+    local command="$1" quoted=""; shift
+    [[ $# -gt 0 ]] && quoted=$(printf '%q ' "$@")
+    printf '%s' "${command//'{files}'/$quoted}"
+}
+
+first_errors() {
+    local clean
+    clean=$(sed -e 's/\x1b\[[0-9;?]*[A-Za-z]//g' -e 's/.*\r\(.\)/\1/' "$log" | cut -c1-240)
+    # From the first line that looks like an error, because later ones often only follow from it;
+    # counts of zero ("0 errors", "0 failed") are not errors.
+    awk '
+        !found && tolower($0) ~ /error|fail|panick|not ok|✖|✗|cannot find|undefined/ \
+              && tolower($0) !~ /(^|[^0-9])0 (error|fail)|no error|errors?: 0|failed: 0/ { found = 1 }
+        found && n < 40 { print; n++ }
+        END { exit !found }
+    ' <<<"$clean" || tail -n 40 <<<"$clean"
+}
+
+run_format() {
+    local kind pattern command files=() file matched=()
+    mapfile -t files < <(changed_files)
+    [[ ${#files[@]} -gt 0 ]] || return 0
+    kind=$(jq -r '.format | type' "$config")
+    [[ "$kind" == "null" ]] && return 0
+    while IFS=$'\t' read -r pattern command; do
+        matched=()
+        for file in "${files[@]}"; do
+            case "$file" in $pattern) [[ -f "$file" ]] && matched+=("$file") ;; esac
+        done
+        [[ ${#matched[@]} -gt 0 ]] || continue
+        bash -c "$(expand "$command" "${matched[@]}")" >>"$log" 2>&1 || {
+            error "formatting failed: $command"
+            first_errors
+            return 1
+        }
+    done < <(jq -r '.format | if type == "string" then {"*": .} else . end | to_entries[] | [.key, .value] | @tsv' "$config")
+}
+
+# First come, first served: each waiter leaves a ticket, and only the oldest living one may take a
+# slot. A measurement has one slot of its own, so two never disturb each other.
+queued=0 ticket=""
+trap 'rm -f "$ticket"' EXIT
+take_slot() {
+    local pool="$STATE_DIR/slots/$repo" slots start ahead other i said=-1
+    slots=$(jq -r '.slots // 3' "$config")
+    if [[ "$step" == measure ]]; then pool="$pool/measure"; slots=1; fi
+    mkdir -p "$pool/waiting"
+    ticket="$pool/waiting/$(date +%s%N)-$$"
+    : > "$ticket"
+    start=$SECONDS
+    while true; do
+        ahead=0
+        for other in "$pool"/waiting/*; do
+            [[ "$other" < "$ticket" ]] || continue
+            if kill -0 "${other##*-}" 2>/dev/null; then ahead=$((ahead + 1)); else rm -f "$other"; fi
+        done
+        if [[ "$ahead" -eq 0 ]]; then
+            for ((i = 1; i <= slots; i++)); do
+                exec 9>"$pool/slot-$i.lock"
+                if flock -n 9; then
+                    rm -f "$ticket"
+                    queued=$((SECONDS - start))
+                    return 0
+                fi
+            done
+        fi
+        if [[ $(((SECONDS - start) / 15)) -ne "$said" ]]; then
+            said=$(((SECONDS - start) / 15))
+            echo "waiting for a free slot ($ahead ahead, $slots in use, $((SECONDS - start))s)"
+        fi
+        sleep 0.5
+    done
+}
+
+run_format || exit 1
+[[ "$step" == format ]] && { success "formatted"; exit 0; }
+
+command=$(jq -r --arg step "$step" '.[$step] // empty' "$config")
+if [[ -z "$command" ]]; then
+    [[ "$step" == check ]] && { error "$config has no check command"; exit 2; }
+    info "no $step command configured, skipped"
+    exit 0
+fi
+
+take_slot
+mapfile -t files < <(changed_files)
+ORCH_FILES=$(printf '%s\n' "${files[@]}")
+ORCH_BASE="$base"
+export ORCH_FILES ORCH_BASE
+start=$SECONDS
+status=0
+# The slot's lock must not leak into the command: a build server it starts would hold the slot
+# for as long as it lives.
+bash -c "$(expand "$command" "${files[@]}")" >>"$log" 2>&1 9>&- || status=$?
+took="${step} ran $((SECONDS - start))s, waited ${queued}s"
+if [[ "$status" -eq 0 ]]; then
+    success "$step passed ($took)"
+    exit 0
+fi
+first_errors
+error "$step failed with status $status ($took). Full output: $log"
+exit "$status"
