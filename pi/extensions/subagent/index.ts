@@ -38,7 +38,7 @@ import {
 	shortModel,
 } from "./run.ts";
 import { runChild } from "./runner.ts";
-import { findThread, NAME_PATTERN, RUN_ENTRY, runRecords, type ThreadDetails, threadFooter, type TransportRef } from "./threads.ts";
+import { findThread, NAME_PATTERN, RUN_ENTRY, runRecords, type ThreadDetails, threadFooter, type ThreadRef, type TransportRef } from "./threads.ts";
 import { collectTransports, type SubagentTransport } from "./transport.ts";
 import { SubagentWidget } from "./widget.ts";
 
@@ -174,6 +174,7 @@ interface SubagentParams {
 	model?: string;
 	context?: string;
 	defer?: boolean;
+	fork?: string;
 	[transport: string]: unknown;
 }
 
@@ -210,6 +211,12 @@ function subagentParameters(transports: SubagentTransport[]) {
 					"Run in the background: the call returns at once, and the result arrives later as a message that starts a new turn if yours has ended. Use it when you have other work meanwhile.",
 			}),
 		),
+		fork: Type.Optional(
+			Type.String({
+				description:
+					"Name of an earlier subagent to start from: the new one gets a copy of everything it saw, and reuses its prompt cache, while the original stays as it is. Use it when several tasks need the same code read first; omit agent/model to keep them.",
+			}),
+		),
 	};
 	for (const transport of transports) properties[transport.param] = Type.Optional(transport.schema);
 	return Type.Object(properties);
@@ -243,6 +250,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 			const name = params.name?.trim();
 			const prior = name === undefined ? undefined : findThread(ctx.sessionManager.getBranch(), name);
 			let transport = explicit;
+			const source = params.fork === undefined ? undefined : forkSource(ctx, registry, params.fork, { name, prior, transport, agent: params.agent });
 			if (name !== undefined) {
 				if (!NAME_PATTERN.test(name)) throw new Error(`Invalid subagent name "${name}": use 1-64 letters, digits, ".", "_" or "-".`);
 				if (prior) {
@@ -265,7 +273,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				}
 			}
 
-			const agentName = params.agent ?? prior?.agent;
+			const agentName = params.agent ?? prior?.agent ?? source?.agent;
 			let agent: AgentConfig | undefined;
 			if (agentName) {
 				const agents = discoverAgents(ctx.cwd);
@@ -287,7 +295,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 			}
 
 			const subagentModel = resolveSubagentModel({
-				override: modelOverride ?? prior?.model,
+				override: modelOverride ?? prior?.model ?? source?.model,
 				agent,
 				parentModelId: ctx.model?.id,
 				config: loadConfig(CONFIG_FILE),
@@ -352,8 +360,11 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				let tmp: { dir: string; filePath: string } | undefined;
 				let release: (() => void) | undefined;
 				try {
-					if (thread && priorFile) thread.after = await readLastEntryId(priorFile);
-					if (!priorFile) {
+					const startFile = priorFile ?? source?.sessionFile;
+					if (thread && startFile) thread.after = await readLastEntryId(startFile);
+					if (source) {
+						args.push("--fork", source.sessionFile);
+					} else if (!priorFile) {
 						args.push("--name", `subagent: ${name ? `${name}: ` : ""}${oneLine(params.task, 60)}`);
 					} else if (path.dirname(priorFile) === sessionDir) {
 						args.push("--session", priorFile);
@@ -578,6 +589,25 @@ function parseRef(text: string, requireSigil = false): { ref?: RunRef; rest: str
 	if (!match) return { rest: trimmed };
 	const ref = match[1] !== undefined ? { id: Number(match[1]) } : { name: match[2] };
 	return { ref, rest: trimmed.slice(match[0].length).trim() };
+}
+
+// A fork copies a finished session file, so its source must be a local thread that is not writing
+// to it; keeping agent and model is what lets the copy reuse the source's prompt cache.
+function forkSource(
+	ctx: ExtensionContext,
+	registry: SubagentState["registry"],
+	name: string,
+	call: { name?: string; prior?: ThreadRef; transport?: SubagentTransport; agent?: string },
+): ThreadRef {
+	const source = findThread(ctx.sessionManager.getBranch(), name.trim());
+	if (call.prior) throw new Error(`Subagent "${call.name}" already exists; omit \`fork\` to continue it, or use another name.`);
+	if (!source || !fs.existsSync(source.sessionFile)) throw new Error(`No finished subagent "${name}" to fork from.`);
+	if (registry.liveNamed(name.trim())) throw new Error(`Subagent "${name}" is still running; fork it once it has finished.`);
+	if (source.transport || call.transport) throw new Error("`fork` works only between local subagents.");
+	if (call.agent !== undefined && call.agent !== source.agent) {
+		throw new Error(`Subagent "${name}" runs as ${source.agent ? `agent "${source.agent}"` : "a generic subagent"}; omit \`agent\` to fork it.`);
+	}
+	return { ...source, sessionFile: path.resolve(source.sessionFile) };
 }
 
 const refLabel = (ref: RunRef) => ("id" in ref ? `#${ref.id}` : `@${ref.name}`);

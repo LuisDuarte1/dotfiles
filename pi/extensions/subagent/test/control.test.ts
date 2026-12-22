@@ -159,3 +159,24 @@ test("steering a finished or unknown subagent is an error that says so, and a sc
 		await session.close();
 	}
 });
+
+test("a fork starts from a copy, and leaves the original alone", async () => {
+	const session = new RpcSession(sandbox);
+	try {
+		const reader = await session.prompt("delegate NAME=reader MODEL=fake/alternate first");
+		const fork = await session.prompt("delegate NAME=task AGENT=tester FORK=reader second");
+		assert.match(contentText(fork.result.content), /child done; users=\["AGENT=tester second"\]/);
+		assert.equal(fork.result.details.model, "fake/alternate", "the source's model is kept, for its cache");
+		assert.notEqual(fork.result.details.sessionFile, reader.result.details.sessionFile);
+
+		const original = await session.prompt("delegate NAME=reader third");
+		assert.match(contentText(original.result.content), /child done; users=\["third"\]/);
+
+		const taken = await session.prompt("delegate NAME=task FORK=reader fourth");
+		assert.match(contentText(taken.result.content), /"task" already exists; omit `fork`/);
+		const missing = await session.prompt("delegate NAME=other FORK=nobody fifth");
+		assert.match(contentText(missing.result.content), /No finished subagent "nobody" to fork from/);
+	} finally {
+		await session.close();
+	}
+});
