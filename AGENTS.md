@@ -26,6 +26,7 @@ i3/config                # i3 window manager config
 kitty/kitty.conf         # Kitty config (i3 and Hyprland), symlinked to ~/.config/kitty/
 nix/                     # Nix packaging for pi, pi extensions and patches
 pi/                      # pi agent config, extensions, agents, prompts
+overlays/sandbox/         # shipped overlay activated by infrad sandbox bootstrap
 prometheus/              # Local Prometheus + process-exporter configs (system units in systemd/system/)
 zed/                     # Zed editor settings, keymap, tasks
 flake.nix                # Nix flake for system packages
@@ -43,6 +44,7 @@ All overlay paths are optional; with none present everything behaves as standalo
 |------|-------------|----------|
 | `$OVERLAY/bashrc.d/*.sh` | `bash/bashrc` (last thing it does) | Sourced in name order; may wrap or override anything |
 | `$OVERLAY/pi/settings.d/*.json`, `$OVERLAY/pi/mcp.d/*.json` | `bin/dotfiles-sync` | Deep-merged over `pi/settings.json` / `pi/mcp.json` (later files win, arrays are replaced, **a `null` deletes the key**) |
+| `$OVERLAY/pi/web-search.json` | `bin/dotfiles-sync` | Rendered copy to `${XDG_CONFIG_HOME:-~/.config}/pi/web-search.json` (pi-web-access config; only when present) |
 | `$OVERLAY/zed/settings.d/*.json` | `bin/dotfiles-sync` | Deep-merged over `zed/settings.json` (same `null`-deletes rule) |
 | `$OVERLAY/hooks/pi-auth` | `hypr/agent-layout`, `bin/solve-mr-comments` | Executable: `check` (exit 0 = valid), `login [--force]` (interactive), `env` (prints `export` lines) |
 | `~/.pi/agent/{extensions,agents}/*` | pi | Real dirs; `dotfiles-sync` links this repo's entries and prunes dangling links, overlays link their own |

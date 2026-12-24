@@ -1,0 +1,9 @@
+{
+  "extensions": [
+    "-builtin:codemode",
+    "-extensions/web-search/index.ts"
+  ],
+  "packages": [
+    "npm:pi-web-access@0.48.0"
+  ]
+}

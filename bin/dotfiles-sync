@@ -39,6 +39,7 @@ apply in name order):
                     -> ~/.pi/agent/settings.json
   pi/mcp.json       + ~/.config/dotfiles/pi/mcp.d/*.json
                     -> ~/.pi/agent/mcp.json
+  ~/.config/dotfiles/pi/web-search.json -> ~/.config/pi/web-search.json
   zed/settings.json + ~/.config/dotfiles/zed/settings.d/*.json
                     -> ~/.config/zed/settings.json
 
@@ -119,6 +120,9 @@ merge "$DOTFILES_DIR/pi/settings.json" "$OVERLAY_DIR/pi/settings.d" \
     | jq --argjson nix "$nix_json" '.packages = ((.packages // []) + $nix | unique)' \
     | write_file "$PI_DIR/settings.json"
 merge "$DOTFILES_DIR/pi/mcp.json" "$OVERLAY_DIR/pi/mcp.d" | write_file "$PI_DIR/mcp.json"
+if [[ -f "$OVERLAY_DIR/pi/web-search.json" ]]; then
+    write_file "${XDG_CONFIG_HOME:-$HOME/.config}/pi/web-search.json" < "$OVERLAY_DIR/pi/web-search.json"
+fi
 merge "$DOTFILES_DIR/zed/settings.json" "$OVERLAY_DIR/zed/settings.d" \
     | write_file "${XDG_CONFIG_HOME:-$HOME/.config}/zed/settings.json"
 

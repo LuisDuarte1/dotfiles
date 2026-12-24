@@ -48,12 +48,18 @@
       # is a thin wrapper that calls this factory with pname/hashes/lockfile.
       piExtension = pkgs.callPackage ./nix/pi-extension.nix { };
 
-      pi-extensions = [
-        (pkgs.callPackage ./nix/pi-autoresearch.nix { inherit piExtension; })
-        (pkgs.callPackage ./nix/plannotator.nix { inherit piExtension; })
-        (pkgs.callPackage ./nix/pi-tldraw.nix { inherit piExtension; })
-        (pkgs.callPackage ./nix/sleep-guard.nix { })
-      ];
+      pi-autoresearch = pkgs.callPackage ./nix/pi-autoresearch.nix { inherit piExtension; };
+      plannotator = pkgs.callPackage ./nix/plannotator.nix { inherit piExtension; };
+      pi-tldraw = pkgs.callPackage ./nix/pi-tldraw.nix { inherit piExtension; };
+      sleep-guard = pkgs.callPackage ./nix/sleep-guard.nix { };
+      pi-extensions = [ pi-autoresearch plannotator pi-tldraw sleep-guard ];
+
+      # Patched pi plus the Nix-packaged extensions; sandboxes install this instead of the full workstation profile.
+      pi-deps = pkgs.buildEnv {
+        name = "pi-deps";
+        paths = [ pi-coding-agent ] ++ pi-extensions;
+        pathsToLink = [ "/bin" "/lib" ];
+      };
 
       # Only the three daemons the systemd units run: the packages also ship helpers with
       # generic names (node_exporter's `tools`, `load-generator`) that would land on PATH.
@@ -82,7 +88,7 @@
       # Expose `pi-coding-agent` as its own attribute so `pi-update` can build
       # it in isolation, without dragging in unrelated failures.
       packages.${system} = {
-        inherit pi-coding-agent;
+        inherit pi-coding-agent pi-autoresearch plannotator pi-tldraw sleep-guard pi-deps;
 
         default = pkgs.buildEnv {
           name = "dotfiles-deps";

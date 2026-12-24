@@ -32,7 +32,8 @@ rewrite at runtime.
 
 Machine- or employer-specific config belongs in a separate repo that layers on top of this one:
 shell drop-ins, settings fragments, an auth hook, extra pi extensions/agents. The hooks are listed
-in [AGENTS.md](AGENTS.md#overlay-hooks).
+in [AGENTS.md](AGENTS.md#overlay-hooks). The shipped `overlays/sandbox/` profile is activated by
+infrad's sandbox bootstrap and swaps provider-native web search for `pi-web-access`.
 
 ## License
 
