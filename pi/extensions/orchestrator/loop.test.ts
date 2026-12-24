@@ -12,7 +12,7 @@ type Answer = string | AgentResult;
 
 // Plays a script: each role answers with its next line, each command with its next exit status, and
 // a command without one passes. The prompts are kept, because they are the whole interface.
-function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: number[]; prepare?: number[]; push?: number[]; changed?: boolean[] }) {
+function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: number[]; prepare?: number[]; push?: number[]; changed?: boolean[]; commits?: string[] }) {
 	const prompts: { role: Role; prompt: string }[] = [];
 	const saves: string[] = [];
 	let now = 0;
@@ -35,7 +35,7 @@ function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: numb
 			const failed = code === LAND.test ? 1 : 0;
 			return { code, output: code ? "app.ts" : "", commit: "abc1234", results: [{ step: "test", code: failed, seconds: 2, output: failed ? "1 failed" : "all passed", log: "/logs/test.log" }] };
 		},
-		push: async () => ({ step: "push", code: script.push?.shift() ?? 0, seconds: 1, output: "app.ts", commit: "abc1234" }),
+		push: async () => ({ step: "push", code: script.push?.shift() ?? 0, seconds: 1, output: "app.ts", commit: "abc1234", commits: script.commits }),
 		changed: async () => script.changed?.shift() ?? true,
 		diff: async () => "+new line",
 		saveSpec: (_task, number) => `/tasks/t/spec-${number}.md`,
@@ -92,6 +92,33 @@ test("failed tests are judged by the reasoner, whose revised spec is built in th
 	assert.deepEqual(steps(t), ["build", "check", "test", "judge", "build", "check", "test", "judge", "land"]);
 });
 
+test("next adds a commit to the task instead of amending the last one", async () => {
+	const { deps, prompts } = play({ reasoner: [spec(), spec("next", { Commit: "app: two" }), spec("revise", { Commit: "app: two" }), LANDS], implementer: [DONE, DONE, DONE], commits: ["111 app: one", "abc1234 app: two"] });
+	const committed: boolean[] = [];
+	const prepare = deps.prepare;
+	deps.prepare = async (t) => {
+		committed.push(t.committed);
+		return prepare(t);
+	};
+	const t = await run(task(), deps);
+	assert.equal(t.status, "landed");
+	assert.deepEqual(committed, [false, false, true], "new, new, then an amend of the second");
+	assert.match(prompts[3].prompt, /It is the next change of this task; the earlier ones are finished/);
+	assert.match(prompts[5].prompt, /It replaces the earlier spec/);
+	assert.match(reportText(t, 0), /Its commits:\n- 111 app: one\n- abc1234 app: two/);
+});
+
+test("a task that stops after a finished commit says so", async () => {
+	const { deps } = play({ reasoner: [spec(), spec("next"), "VERDICT: stop\n## Why\nthe second one gains nothing"], implementer: [DONE, DONE] });
+	const t = await run(task(), deps);
+	assert.match(reportText(t, 0), /gains nothing[^]*Its first 1 commit is finished and judged good, but not pushed\./);
+});
+
+test("a task with too many commits waits for the orchestrator", async () => {
+	const { deps } = play({ reasoner: [spec(), ...Array.from({ length: 8 }, () => spec("next"))], implementer: Array.from({ length: 8 }, () => DONE) });
+	assert.equal((await run(task(), deps)).waiting?.for, "limit");
+});
+
 test("a spec flagged for review waits, and is built once accepted", async () => {
 	const { deps, prompts } = play({ reasoner: [spec("spec", { Review: "yes: public API" }), LANDS], implementer: [DONE] });
 	const t = await run(task(), deps);
@@ -119,7 +146,7 @@ test("a question pauses the task, and the answer continues the same verdict", as
 	assert.throws(() => resume(t, { accept: true }, 0), /`accept` is for a spec/);
 	resume(t, { answer: "the counter says 93%" }, 0);
 	assert.equal((await run(t, deps)).status, "landed");
-	assert.match(prompts[3].prompt, /^The orchestrator answers:\n\nthe counter says 93%[^]*`land`, `revise`, `stop` or `ask`/);
+	assert.match(prompts[3].prompt, /^The orchestrator answers:\n\nthe counter says 93%[^]*`land`, `revise`, `next`, `stop` or `ask`/);
 });
 
 test("a conflict goes to the implementer, and the result is tested and judged again", async () => {

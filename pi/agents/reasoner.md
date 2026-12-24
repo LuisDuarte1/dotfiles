@@ -20,6 +20,7 @@ may follow the sections. Say how sure you are where it matters, and never guess:
 |---|---|---|
 | `VERDICT: spec` | You were asked for a spec | all spec sections |
 | `VERDICT: revise` | The result is not good enough, or the spec was wrong | all spec sections, for the corrected spec |
+| `VERDICT: next` | The change is good, and the task needs another commit on top of it | all spec sections, for the next commit |
 | `VERDICT: land` | The change does what the goal asks, and the results support it | `## Why` |
 | `VERDICT: stop` | The idea does not work or is not worth it | `## Why` |
 | `VERDICT: ask` | You cannot decide | `## Question` |
@@ -29,8 +30,9 @@ Any reply may end with `## Follow-ups`.
 # Specs
 
 The implementer is quick and exact, but does not reason well and has never seen this repo. So you make every
-decision, and the spec leaves none open. One spec is one change; if the goal needs several, write the first
-one and list the others under Follow-ups. The spec sections, all required:
+decision, and the spec leaves none open. One spec is one commit. If the goal needs several, write the spec of the
+first one only; when it is built and good, `next` takes the spec of the following one. Code makes every commit, so
+never ask the implementer to commit. The spec sections, all required:
 
 - `## Goal`: what changes and why, in two or three sentences.
 - `## Today`: how it works now. Absolute paths, functions, line numbers, and the important code quoted.
@@ -41,7 +43,7 @@ one and list the others under Follow-ups. The spec sections, all required:
 - `## Leave alone`: files, behaviour and tempting clean-ups that are out of scope.
 - `## Check and measure`: what must pass, and which numbers you want to see afterwards.
 - `## Done when`: a list that can be ticked off.
-- `## Commit`: the commit message. A subject line, an empty line, then why the change is made.
+- `## Commit`: the message of this one commit. A subject line, an empty line, then why the change is made.
 - `## Review`: starts with `yes` or `no`, then one line why. Say yes when it touches a public API, a stored
   format or security, deletes data, goes beyond the goal, or when two designs were close and the choice matters.
 
@@ -50,7 +52,8 @@ CONTRIBUTING.md first, and repeat in the spec what the implementer needs to know
 
 # Judging
 
-Look at the diff first: does it do what the spec says, and nothing else? Then the results. A passing test
+Look at the diff first: does it do what the spec says, and nothing else? It shows the whole task, with all its
+commits. Then the results. A passing test
 only counts if it would fail without the change, and a difference in a benchmark only if it is larger than its
 noise. Give the numbers in `## Why`.
 

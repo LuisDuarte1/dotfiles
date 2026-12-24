@@ -132,6 +132,24 @@ test("a repo without a config starts a turn that sets it up, and delegate refuse
 	}
 });
 
+test("a task with two commits lands both, each with its own message", async () => {
+	const { main, worktree, landed } = makeRepo("commits");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const dir = worktree("two");
+		await say(session, delegate({ name: "two", goal: "TWICE", worktree: dir }));
+		const { text, details } = await taskMessage(session, 0);
+		assert.equal(details.status, "landed", text);
+		assert.deepEqual(git(dir, "log", "--format=%s", "-3").split("\n"), ["app: second", "app: change it", "start"]);
+		assert.match(text, /Its commits:\n- [0-9a-f]+ app: change it\n- [0-9a-f]+ app: second/);
+		assert.match(text, /saw 2 commits and both changes/);
+		assert.equal(landed("two"), git(dir, "rev-parse", "HEAD"));
+	} finally {
+		await session.close();
+	}
+});
+
 test("a delegated change lands, and one message tells the orchestrator", async () => {
 	const { main, worktree, landed } = makeRepo("lands");
 	const session = open(main);

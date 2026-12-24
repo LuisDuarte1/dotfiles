@@ -30,12 +30,16 @@ export interface Task {
 	note?: string;
 	attempts: { check: number; spec: number; revise: number };
 	committed: boolean;
+	// Finished commits below the one the current spec is for; missing in tasks that an older version
+	// saved, where every commit was amended into the one before.
+	finished?: number;
 	interrupted?: boolean;
 	results: StepResult[];
 	report?: string;
 	steers: string[];
 	why?: string;
 	commit?: string;
+	commits?: string[];
 	followUps: string[];
 	cost: number;
 	startedAt: number;
@@ -54,7 +58,7 @@ export interface Deps {
 	agent(task: Task, role: Role, prompt: string): Promise<AgentResult>;
 	check(task: Task): Promise<StepResult>;
 	prepare(task: Task): Promise<{ code: number; output: string; results: StepResult[]; commit?: string }>;
-	push(task: Task): Promise<StepResult & { commit?: string }>;
+	push(task: Task): Promise<StepResult & { commit?: string; commits?: string[] }>;
 	changed(task: Task): Promise<boolean>;
 	diff(task: Task): Promise<string>;
 	saveSpec(task: Task, number: number, text: string): string;
@@ -66,7 +70,7 @@ export interface Deps {
 
 export const LAND = { usage: 2, commit: 10, conflict: 11, check: 12, test: 13, measure: 14, push: 15 } as const;
 
-export const LIMITS = { check: 3, spec: 3, revise: 3, reply: 2 } as const;
+export const LIMITS = { check: 3, spec: 3, revise: 3, reply: 2, commits: 8 } as const;
 
 export function newTask(init: Pick<Task, "name" | "goal" | "worktree"> & Partial<Task>, now: number): Task {
 	return {
@@ -103,7 +107,8 @@ function specPrompt(task: Task, deps: Deps): string {
 function buildPrompt(task: Task, deps: Deps): string {
 	const check = `Check command: \`${deps.checkCommand(task)}\``;
 	if (task.note) return `${task.note}\n\n${check}`;
-	const again = (task.spec?.number ?? 1) > 1 ? " It replaces the earlier spec; your earlier edits are still in the worktree." : "";
+	const earlier = (task.spec?.number ?? 1) > 1 ? " It replaces the earlier spec; your earlier edits are still in the worktree." : "";
+	const again = task.finished && !task.committed ? " It is the next change of this task; the earlier ones are finished and already in the worktree." : earlier;
 	return `Carry out this spec in the worktree ${task.worktree}.${again}\n\n${check}\n\n${task.spec?.text}`;
 }
 
@@ -114,8 +119,8 @@ function judgePrompt(task: Task, diff: string): string {
 		.join("\n\n");
 	const steers = task.steers.length > 0 ? `# Messages the implementer got while it worked\n\nThey may differ from your spec.\n\n${task.steers.map((s) => `- ${s}`).join("\n")}` : undefined;
 	return [
-		"Your spec is built and tested. Judge it: reply with `VERDICT: land`, `revise`, `stop` or `ask`.",
-		`# Diff\n\n${diff}`,
+		"Your spec is built and tested. Judge it: reply with `VERDICT: land`, `revise`, `next`, `stop` or `ask`.",
+		`# The whole task so far\n\n${diff}`,
 		`# Results\n\n${results || "(nothing ran)"}`,
 		`# The implementer's report\n\n${task.report || "(none)"}`,
 		steers,
@@ -201,7 +206,7 @@ function respec(task: Task, deps: Deps, problem: string): void {
 }
 
 async function specStep(task: Task, deps: Deps): Promise<void> {
-	const reply = await reason(task, deps, specPrompt(task, deps), ["spec", "revise", "ask", "stop"]);
+	const reply = await reason(task, deps, specPrompt(task, deps), ["spec", "revise", "next", "ask", "stop"]);
 	if (!reply) return;
 	if (reply.verdict === "ask") return wait(task, deps, "question", "spec", reply.sections.get("question") ?? "");
 	if (reply.verdict === "stop") return end(task, deps, "stopped", `The reasoner advises against it: ${reply.sections.get("why")}`);
@@ -251,13 +256,19 @@ async function testStep(task: Task, deps: Deps): Promise<void> {
 
 async function judgeStep(task: Task, deps: Deps): Promise<void> {
 	const prompt = judgePrompt(task, task.note ? "" : await deps.diff(task));
-	const reply = await reason(task, deps, prompt, ["land", "revise", "spec", "stop", "ask"]);
+	const reply = await reason(task, deps, prompt, ["land", "revise", "next", "spec", "stop", "ask"]);
 	if (!reply) return;
 	if (reply.verdict === "ask") return wait(task, deps, "question", "judge", reply.sections.get("question") ?? "");
 	if (reply.verdict === "stop") return end(task, deps, "stopped", `The reasoner advises against landing it: ${reply.sections.get("why")}`);
 	if (reply.verdict === "land") {
 		task.why = reply.sections.get("why");
 		return go(task, deps, "land");
+	}
+	if (reply.verdict === "next") {
+		task.finished = (task.finished ?? 0) + 1;
+		Object.assign(task, { committed: false, attempts: { check: 0, spec: 0, revise: 0 } });
+		if (task.finished >= LIMITS.commits) return wait(task, deps, "limit", "judge", `The task has ${task.finished} finished commits and the reasoner wants another one. Its new spec was not built.`);
+		return takeSpec(task, deps, reply, "judge");
 	}
 	task.attempts.revise++;
 	if (task.attempts.revise > LIMITS.revise) return wait(task, deps, "limit", "judge", `The reasoner wants to revise it a ${task.attempts.revise}th time. Its new spec was not built.`);
@@ -267,6 +278,7 @@ async function judgeStep(task: Task, deps: Deps): Promise<void> {
 async function landStep(task: Task, deps: Deps): Promise<void> {
 	const result = await deps.push(task);
 	task.commit = result.commit ?? task.commit;
+	task.commits = result.commits ?? task.commits;
 	if (result.code === 0) return end(task, deps, "landed", task.why ?? "");
 	if (result.code === LAND.conflict) return conflicted(task, deps, result.output);
 	if (result.code === LAND.check) return checkFailed(task, deps, result.output);
@@ -314,7 +326,7 @@ export function resume(task: Task, { answer, accept }: Continue, now: number): v
 		} else {
 			if (!text) throw new Error(waiting.for === "review" ? "Pass `accept: true`, or `answer` with what to change in the spec." : "Pass `answer` for the reasoner.");
 			const intro = waiting.for === "review" ? "The orchestrator reviewed your spec and wants changes" : "The orchestrator answers";
-			const verdicts = waiting.during === "judge" && waiting.for !== "review" ? "`land`, `revise`, `stop` or `ask`" : "`spec`, `ask` or `stop`";
+			const verdicts = waiting.during === "judge" && waiting.for !== "review" ? "`land`, `revise`, `next`, `stop` or `ask`" : "`spec`, `ask` or `stop`";
 			const step = waiting.during === "judge" && waiting.for !== "review" ? "judge" : "spec";
 			Object.assign(task, { step, note: `${intro}:\n\n${text}\n\nGo on, and reply with ${verdicts}.` });
 		}
@@ -337,6 +349,7 @@ export function reportText(task: Task, now: number): string {
 	const lines: string[] = [];
 	if (task.status === "landed") {
 		lines.push(`Task "${task.name}" landed${task.commit ? ` as ${task.commit}` : ""}: ${task.spec?.commit.split("\n")[0] ?? task.goal}`);
+		if ((task.commits?.length ?? 0) > 1) lines.push(`Its commits:\n${task.commits?.map((commit) => `- ${commit}`).join("\n")}`);
 		if (task.why) lines.push(`Why the reasoner approved it:\n\n${task.why}`);
 	} else if (task.waiting?.for === "review") {
 		lines.push(`Task "${task.name}" waits for your review of its spec: ${task.waiting.text}`);
@@ -348,6 +361,7 @@ export function reportText(task: Task, now: number): string {
 		lines.push(`Answer it, ask the user, or start a task for what is missing first. Then continue it with ${call('answer: "..."')}.`);
 	} else {
 		lines.push(`Task "${task.name}" ${task.status} during the ${task.step} step.\n\n${task.why}`);
+		if (task.finished) lines.push(`Its first ${task.finished} commit${task.finished === 1 ? " is" : "s are"} finished and judged good, but not pushed.`);
 		lines.push(`Its worktree is ${task.worktree}. \`delegate({ name: "${task.name}" })\` goes on from this step, and \`answer\` gives the reasoner new instructions.`);
 	}
 	const ran = task.results.map((r) => `${r.step} ${r.code === 0 ? "passed" : "failed"} (${r.seconds}s)`).join(", ");

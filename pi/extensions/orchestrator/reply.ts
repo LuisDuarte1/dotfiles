@@ -1,4 +1,4 @@
-export type Verdict = "spec" | "revise" | "land" | "stop" | "ask";
+export type Verdict = "spec" | "revise" | "next" | "land" | "stop" | "ask";
 
 export const SPEC_SECTIONS = [
 	"Goal",
@@ -16,6 +16,7 @@ export const SPEC_SECTIONS = [
 const REQUIRED: Record<Verdict, readonly string[]> = {
 	spec: SPEC_SECTIONS,
 	revise: SPEC_SECTIONS,
+	next: SPEC_SECTIONS,
 	land: ["Why"],
 	stop: ["Why"],
 	ask: ["Question"],
@@ -71,6 +72,13 @@ function lastLine(text: string, label: string): { value: string; rest: string } 
 	return { value: match[1].toLowerCase(), rest: text.slice(match.index + match[0].length) };
 }
 
+// Reasoners used to list several messages here, and all of them ended up in one commit. A task gets
+// more commits through `next`, which also checks and judges each one alone.
+function severalCommits(commit: string): boolean {
+	const fences = commit.match(/^\s*(`{3,}|~{3,})/gm)?.length ?? 0;
+	return fences > 2 || (commit.match(/^[\s*_#>-]*commit \d+\b/gim)?.length ?? 0) > 1;
+}
+
 function unfence(text: string): string {
 	return text.replace(/^\s*(`{3,}|~{3,})[^\n]*\n([^]*?)\n\s*\1\s*$/, "$2").trim();
 }
@@ -90,7 +98,10 @@ export function parseReply(text: string, allowed: readonly Verdict[]): Reply {
 		throw new Error(`Your \`VERDICT: ${verdict}\` misses these sections, or they are empty: ${names}. Send the whole reply again, with all of them.`);
 	}
 	const reply: Reply = { verdict, sections, followUps: sections.get(key("Follow-ups")) };
-	if (verdict !== "spec" && verdict !== "revise") return reply;
+	if (verdict === "land" || verdict === "stop" || verdict === "ask") return reply;
+	if (severalCommits(sections.get("commit") ?? "")) {
+		throw new Error("`## Commit` holds one message, because one spec is one commit. Send the whole reply again with the spec of the first commit only. Once that is built and judged, `VERDICT: next` takes the spec of the following one.");
+	}
 	const review = sections.get("review") ?? "";
 	const answer = /^[\s*_`]*(yes|no)\b[\s*_`:,.;–—-]*/i.exec(review);
 	if (!answer) throw new Error("`## Review` must start with yes or no. Send the whole reply again.");

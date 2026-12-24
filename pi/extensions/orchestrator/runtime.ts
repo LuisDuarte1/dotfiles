@@ -113,6 +113,8 @@ export function createDeps({ live, dir, config, callAgent, save }: DepsInit): De
 	const base = (task: Task) => (task.base ? ["--base", task.base] : []);
 	const git = async (task: Task, ...args: string[]) => (await command("git", ["-C", task.worktree, ...args], task.worktree, signal)).output;
 	const head = (task: Task) => git(task, "rev-parse", "--short", "HEAD");
+	const start = (task: Task) => git(task, "merge-base", task.base ?? config.base, "HEAD");
+	const commits = async (task: Task) => (await git(task, "log", "--reverse", "--format=%h %s", `${await start(task)}..HEAD`)).split("\n").filter(Boolean);
 	const script = async (log: string, file: string, args: string[], task: Task): Promise<Ran> => {
 		live.log = path.join(logs, log);
 		try {
@@ -139,15 +141,19 @@ export function createDeps({ live, dir, config, callAgent, save }: DepsInit): De
 		},
 		async push(task) {
 			const ran = await script("push.log", LAND_SCRIPT, ["--dir", task.worktree, ...base(task), "--logs", logs, "--push"], task);
-			return { step: "push", code: ran.code, seconds: ran.seconds, output: tail(ran.output, MAX_OUTPUT), commit: ran.code === 0 ? await head(task) : undefined };
+			return { step: "push", code: ran.code, seconds: ran.seconds, output: tail(ran.output, MAX_OUTPUT), ...(ran.code === 0 ? { commit: await head(task), commits: await commits(task) } : {}) };
 		},
 		changed: async (task) => (await git(task, "status", "--porcelain")) !== "",
 		async diff(task) {
-			const diff = await git(task, "diff", "HEAD~1", "HEAD");
-			if (diff.length <= MAX_DIFF) return `\`\`\`\`diff\n${diff}\n\`\`\`\``;
+			// From where the branch left its base, because a task can have several commits, and one that is
+			// judged alone hides what the earlier ones did.
+			const from = await start(task);
+			const list = `Commits:\n${(await commits(task)).map((commit) => `- ${commit}`).join("\n")}\n\n`;
+			const diff = await git(task, "diff", from, "HEAD");
+			if (diff.length <= MAX_DIFF) return `${list}\`\`\`\`diff\n${diff}\n\`\`\`\``;
 			const file = path.join(dir, "change.diff");
 			fs.writeFileSync(file, diff);
-			return `It is large, so read it in ${file}. Overview:\n\n${await git(task, "diff", "--stat", "HEAD~1", "HEAD")}`;
+			return `${list}The diff is large, so read it in ${file}. Overview:\n\n${await git(task, "diff", "--stat", from, "HEAD")}`;
 		},
 		saveSpec(_task, number, text) {
 			const file = path.join(dir, `spec-${number}.md`);

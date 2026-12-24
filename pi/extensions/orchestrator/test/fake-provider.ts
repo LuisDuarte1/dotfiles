@@ -35,8 +35,8 @@ function reply(model: string, content: AssistantMessage["content"], delayMs = 0)
 	return stream;
 }
 
-const spec = (goal: string, review = "no: small") =>
-	`VERDICT: spec\n${SECTIONS.map((name) => `## ${name}\n${name} of: ${goal}`).join("\n")}\n## Commit\napp: change it\n\nBecause.\n## Review\n${review}`;
+const spec = (goal: string, review = "no: small", verdict = "spec", commit = "app: change it") =>
+	`VERDICT: ${verdict}\n${SECTIONS.map((name) => `## ${name}\n${name} of: ${goal}`).join("\n")}\n## Commit\n${commit}\n\nBecause.\n## Review\n${review}`;
 
 function reasoner(users: string[]): AssistantMessage["content"] {
 	const last = users.at(-1) ?? "";
@@ -44,11 +44,17 @@ function reasoner(users: string[]): AssistantMessage["content"] {
 	if (!all.includes("Write the spec")) return text(`read: ${last}`);
 	const goal = /# Goal\n\n(.*)/.exec(all)?.[1] ?? "";
 	if (last.includes("Judge it")) {
+		if (goal.includes("TWICE")) {
+			if (!all.includes("app: second")) return text(spec(goal, "no: small", "next", "app: second"));
+			const commits = last.match(/^- [0-9a-f]+ app: /gm)?.length;
+			return text(`VERDICT: land\n## Why\nsaw ${commits} commits and ${/\+change-1\n\+change-2/.test(last) ? "both changes" : "one change"}`);
+		}
 		if (goal.includes("ASK")) return text("VERDICT: ask\n## Question\nThere is no hit rate.");
 		return text(`VERDICT: land\n## Why\nsaw ${/## measure: passed/.test(last) ? "the measurement" : "no measurement"}\n## Follow-ups\n- add a hit counter`);
 	}
 	if (last.includes("The orchestrator answers")) return text("VERDICT: land\n## Why\nanswered");
-	return text(spec(`${goal} (${users.length} prompts)`, goal.includes("REVIEW") ? "yes: public API" : "no: small"));
+	const rules = goal.includes("RULES") ? ` knows: ${last.split("on top of the repo's own rules.")[1]?.trim()}` : "";
+	return text(spec(`${goal}${rules} (${users.length} prompts)`, goal.includes("REVIEW") ? "yes: public API" : "no: small"));
 }
 
 function implementer(users: string[], results: string[], turn: number): AssistantMessage["content"] {
@@ -95,6 +101,10 @@ export default function (pi: ExtensionAPI) {
 			if (prompt.startsWith("script:")) return reply(m.id, call("codemode", { code: prompt.slice("script:".length) }));
 			if (prompt.startsWith("delegate:")) return reply(m.id, call("delegate", JSON.parse(prompt.slice("delegate:".length))));
 			if (prompt.startsWith("subagent:")) return reply(m.id, call("subagent", JSON.parse(prompt.slice("subagent:".length))));
+			const system = context.messages.filter((x) => x.role === "system") as { sections?: Record<string, string | null> }[];
+			const section = (name: string) => system.findLast((x) => x.sections && name in x.sections)?.sections?.[name] ?? undefined;
+			if (prompt === "goal?") return reply(m.id, text(`goal=${section("session_goal")?.replace(/^<[^>]*>\s*/, "") ?? "none"}`));
+			if (prompt === "files?") return reply(m.id, text(section("orchestrator") ?? "no section"));
 			if (prompt === "system?") {
 				const system = context.messages.filter((x) => x.role === "system").map((x) => JSON.stringify(x)).join("\n");
 				return reply(m.id, text(`rules=${lastState(system, "You are in orchestrator mode")} delegate=${lastState(system, "with a reasoner and an implementer, in the background")}`));

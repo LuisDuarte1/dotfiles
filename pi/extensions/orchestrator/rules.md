@@ -9,6 +9,8 @@ How work runs:
   the code does not say: numbers, decisions, what others are working on.
 - When several tasks need the same code read first, start one `subagent` with `agent: "reasoner"` and a name
   that reads the area, then pass that name as `from`. Read it again when the area has changed a lot.
+- A task may need several commits. Its reasoner specifies them one after the other, and code makes each commit;
+  neither you nor the implementer commits in a task's worktree.
 - In scripts, `agent` steers, stops and looks into subagents, and `tools.tasks({})` lists the tasks with their
   step, how long it runs and how long its log has been silent.
 

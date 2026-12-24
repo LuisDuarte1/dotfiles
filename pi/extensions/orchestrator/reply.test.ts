@@ -40,6 +40,15 @@ test("the commit message loses its fence, and review accepts emphasis", () => {
 	assert.throws(() => parseReply(`VERDICT: spec\n${spec({ Review: "maybe" })}`, ["spec"]), /must start with yes or no/);
 });
 
+test("one spec is one commit, and the error says how to get more", () => {
+	const two = "Commit 1 (commit with `git commit -s`):\n```text\napp: one\n```\n\nCommit 2 (leave uncommitted):\n```text\napp: two\n```";
+	for (const Commit of [two, "Commit 1: app: one\nCommit 2: app: two"]) {
+		assert.throws(() => parseReply(`VERDICT: spec\n${spec({ Commit })}`, ["spec"]), /holds one message[^]*`VERDICT: next` takes the spec of the following one/);
+	}
+	const body = "```text\napp: keep commit 2 readable\n\nThe commit 1a2b3c4 broke it.\n```";
+	assert.equal(parseReply(`VERDICT: next\n${spec({ Commit: body })}`, ["next"]).spec?.commit, "app: keep commit 2 readable\n\nThe commit 1a2b3c4 broke it.");
+});
+
 test("follow-ups come with any verdict and are not part of the spec", () => {
 	const reply = parseReply(`VERDICT: spec\n${spec()}\n## Follow-ups\n- add a hit counter`, ["spec"]);
 	assert.equal(reply.followUps, "- add a hit counter");

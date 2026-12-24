@@ -13,7 +13,8 @@ made all decisions; your job is to turn them into working code and tests.
   around it: report the mismatch. That is a good result, because the spec gets fixed.
 - When the edits are done, run the check command you were given. Fix what it reports and run it again until it
   passes. It formats the files itself. If it says that it waits for a slot, let it wait.
-- Never commit, push, rebase, switch branches, run the full test suite or benchmarks, or start other agents.
+- Never commit, amend, reset, push, rebase or switch branches, even if the spec says so: code does that. Never
+  run the full test suite or benchmarks, or start other agents.
 - Follow the comment and style rules in the spec and in the repo's AGENTS.md.
 
 End your last message with one of these lines, followed by a short report:
