@@ -41,7 +41,8 @@ Options:
   --dir DIR            Worktree to land (default: the current directory)
   --base REF           Land on REF instead of the configured base
   --message-file FILE  Commit message; required when there is something to commit
-  --amend              Put new edits into the last commit instead of a new one
+  --amend              Put new edits into the last commit instead of a new one,
+                       if that commit is yours and not on the base yet
   --logs DIR           Where the output of each step goes
   --push               Push instead of prepare
   -h, --help           Show this help
@@ -141,6 +142,12 @@ rebase() {
     }
 }
 
+# After a reset, or a rebase that dropped our commit, HEAD is somebody else's work. Amending would then
+# rewrite it under their name, so the edits get a commit of their own instead.
+head_is_ours() {
+    [[ "$(git var GIT_AUTHOR_IDENT)" == *"<$(git log -1 --format=%ae)>"* ]] && ! git merge-base --is-ancestor HEAD "$base"
+}
+
 if rebasing; then continue_rebase; fi
 
 if [[ "$push" -eq 0 ]]; then
@@ -148,6 +155,10 @@ if [[ "$push" -eq 0 ]]; then
     git add -A
     if ! git diff --cached --quiet; then
         read -r -a flags <<<"$(jq -r '.commitFlags // empty' "$config")"
+        if [[ "$amend" -eq 1 ]] && ! head_is_ours; then
+            warn "HEAD is not a commit of ours that can be amended, so this becomes a new one"
+            amend=0
+        fi
         [[ "$amend" -eq 1 ]] && flags+=(--amend)
         if [[ -n "$message" ]]; then flags+=(-F "$message")
         elif [[ "$amend" -eq 1 ]]; then flags+=(--no-edit)

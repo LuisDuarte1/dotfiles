@@ -138,6 +138,25 @@ test("a server the check leaves behind does not keep the slot", async () => {
 	assert.ok(Date.now() - started < 10_000);
 });
 
+test("an amend never rewrites somebody else's commit", async () => {
+	const { main, work, git, run, message, ready } = repo();
+	await ready;
+	write(work, "app.txt", "ours\n");
+	const onBase = await run("orch-land", ["--amend", "--message-file", message]);
+	assert.equal(onBase.code, 0, onBase.out);
+	assert.match(onBase.out, /becomes a new one/);
+	assert.equal(git(work, "rev-parse", "HEAD~1"), git(main, "rev-parse", "HEAD"), "the base's commit is untouched");
+
+	git(work, "commit", "-q", "--allow-empty", "--author", "Bo <bo@example.com>", "-m", "bo: theirs");
+	write(work, "app.txt", "ours again\n");
+	const onTheirs = await run("orch-land", ["--amend", "--message-file", message]);
+	assert.equal(onTheirs.code, 0, onTheirs.out);
+	assert.deepEqual(git(work, "log", "-3", "--format=%an %s").split("\n"), ["Test app: change it", "Bo bo: theirs", "Test app: change it"]);
+	write(work, "app.txt", "and again\n");
+	git(work, "commit", "-q", "--allow-empty", "--author", "Bo <bo@example.com>", "-m", "bo: more");
+	assert.match((await run("orch-land", ["--amend"])).out, /pass --message-file/);
+});
+
 test("prepare commits, rebases onto the moved base and runs every step; push publishes the branch", async () => {
 	const { main, work, git, run, message, ready } = repo({ test: "test -f other.txt", measure: "echo 42 ms", commitFlags: "-s" });
 	await ready;
