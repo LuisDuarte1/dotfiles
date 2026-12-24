@@ -12,7 +12,7 @@ type Answer = string | AgentResult;
 
 // Plays a script: each role answers with its next line, each command with its next exit status, and
 // a command without one passes. The prompts are kept, because they are the whole interface.
-function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: number[]; prepare?: number[]; push?: number[]; changed?: boolean[]; commits?: string[] }) {
+function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: number[]; prepare?: number[]; push?: number[]; changed?: boolean[]; rules?: string[]; commits?: string[] }) {
 	const prompts: { role: Role; prompt: string }[] = [];
 	const saves: string[] = [];
 	let now = 0;
@@ -42,6 +42,7 @@ function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: numb
 		save: (task) => void saves.push(`${task.step}:${task.status}`),
 		checkCommand: (task) => `orch-check --dir ${task.worktree}`,
 		commands: () => "check: make lint",
+		rules: () => (script.rules && script.rules.length > 1 ? script.rules.shift() : script.rules?.[0]) ?? "",
 		now: () => (now += 60_000),
 	};
 	return { deps, prompts, saves };
@@ -117,6 +118,17 @@ test("a task that stops after a finished commit says so", async () => {
 test("a task with too many commits waits for the orchestrator", async () => {
 	const { deps } = play({ reasoner: [spec(), ...Array.from({ length: 8 }, () => spec("next"))], implementer: Array.from({ length: 8 }, () => DONE) });
 	assert.equal((await run(task(), deps)).waiting?.for, "limit");
+});
+
+test("the session's rules reach each agent once, and again when they change", async () => {
+	const { deps, prompts } = play({ reasoner: [spec(), spec("revise"), LANDS], implementer: [DONE, DONE], rules: ["- no new dependencies", "- no new dependencies", "- no new dependencies", "- no new dependencies\n- lint only", ""] });
+	assert.equal((await run(task(), deps)).status, "landed");
+	const rules = prompts.map((p) => p.prompt.split("# Rules of this session")[1]);
+	assert.match(rules[0], /They come from the user, on top of the repo's own rules\.\n\n- no new dependencies$/);
+	assert.match(rules[1], /- no new dependencies$/);
+	assert.equal(rules[2], undefined, "the reasoner has them already");
+	assert.match(rules[3], /and replace the ones you got earlier\.\n\n- no new dependencies\n- lint only$/);
+	assert.match(prompts[4].prompt, /no longer apply\.$/);
 });
 
 test("a spec flagged for review waits, and is built once accepted", async () => {

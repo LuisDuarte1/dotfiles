@@ -9,6 +9,7 @@ export interface RepoConfig {
 	base: string;
 	push?: string;
 	slots?: number;
+	measureSlots?: number;
 	commitFlags?: string;
 }
 
@@ -44,11 +45,11 @@ export function setupText(file: string, cwd: string): string {
 		`Work it out now for the repo in ${cwd}, from its AGENTS.md, CONTRIBUTING.md, build files and CI. The repo's own rules win over everything else. Write JSON with:`,
 		[
 			'- `format`: a formatter that runs locally and fixes files in place, as `{ "<glob>": "<command with {files}>" }`, for example `{ "*.rs": "rustfmt {files}" }`. Leave it out if there is none.',
-			"- `check` (required): compile and lint, only what changed if the tools can. `$ORCH_FILES` has the changed files, one per line, and `$ORCH_BASE` the base.",
+			"- `check` (required): compile and lint, only what changed if the tools can. `$ORCH_FILES` has the changed files, one per line, and `$ORCH_BASE` the base. With Bazel, run this and the next two in shared worktrees (rule 16).",
 			"- `test`: the tests that must pass before a push, scoped to the change if possible.",
 			"- `measure`: a benchmark or similar, if the project has one.",
 			"- `base` (required): the branch work lands on, such as `origin/main`.",
-			"- `push`: the remote to push branches to (default `origin`). `commitFlags`: extra flags such as `-s`. `slots`: how many commands may run at once here (default 3).",
+			"- `push`: the remote to push branches to (default `origin`). `commitFlags`: extra flags such as `-s`. `slots`: how many checks and tests may run at once here (default 3), and `measureSlots` how many measurements (default 1; more only if they do not disturb each other, as on remote machines).",
 		].join("\n"),
 		"Then run each command once in a worktree, in the background, with `orch-check --dir <worktree> --step <check|test|measure>`. Fix the config until they work, and show the user the config and how long each step took. Ask only what you cannot find out.",
 	].join("\n\n");

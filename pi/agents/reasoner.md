@@ -50,12 +50,21 @@ never ask the implementer to commit. The spec sections, all required:
 Follow the repo's own rules for code, tests, comments and commit messages. Read its AGENTS.md and
 CONTRIBUTING.md first, and repeat in the spec what the implementer needs to know from them.
 
+When the goal is speed or memory, the first spec is a rough version: the smallest change that shows whether the
+idea pays off, with "none, rough version" under `## Tests`. Say under `## Check and measure` which numbers must
+move, and by how much. If they do not, `stop`, or try once more if it was close. If they do, `revise` with the
+full spec: complete, clean and tested. A rough version never lands.
+
 # Judging
 
 Look at the diff first: does it do what the spec says, and nothing else? It shows the whole task, with all its
 commits. Then the results. A passing test
 only counts if it would fail without the change, and a difference in a benchmark only if it is larger than its
 noise. Give the numbers in `## Why`.
+
+A clear gain on one benchmark is worth landing even if the totals do not move, as long as they stay within noise and
+the gain shows again when it is measured a second time. Losses that repeat, unexplained memory peaks and too much code
+for the gain still count against it.
 
 # Questions and follow-ups
 

@@ -132,6 +132,66 @@ test("a repo without a config starts a turn that sets it up, and delegate refuse
 	}
 });
 
+test("a goal stays in the system prompt until the user removes it, also across a restart and a compaction", async () => {
+	const { main } = makeRepo("goal");
+	const dir = path.join(sandbox.agentDir, "goal-session");
+	let session = open(main, {}, ["--session-dir", dir]);
+	try {
+		assert.equal(await command(session, "/orchestrator goal beat QuickJS"), "The goal is set; it applies while orchestrator mode is on.");
+		assert.match(await say(session, "goal?"), /^goal=none/);
+		await command(session, "/orchestrator");
+		assert.match(await say(session, "goal?"), /^goal=beat QuickJS/);
+		assert.match(await command(session, "/orchestrator status"), /\nGoal: beat QuickJS\n/);
+	} finally {
+		await session.close();
+	}
+	session = open(main, { PI_ORCHESTRATOR_COMPACT_AT: "50" }, ["--session-dir", dir, "--continue"]);
+	try {
+		await say(session, "hello");
+		await session.waitFor((e) => e.type === "compaction_end");
+		assert.match(await say(session, "goal?"), /^goal=beat QuickJS/);
+		await session.waitFor(() => session.events.filter((e) => e.type === "compaction_end").length > 1);
+		assert.equal(await command(session, "/orchestrator goal clear"), "The goal is removed.");
+		assert.match(await say(session, "goal?"), /^goal=none/);
+	} finally {
+		await session.close();
+	}
+});
+
+test("the session's rules reach the orchestrator and the agents of a task", async () => {
+	const { main, worktree } = makeRepo("rules");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const seen = await say(session, "files?");
+		const file = /Rules: (\S+RULES\.md)/.exec(seen)?.[1];
+		assert.ok(file, seen);
+		fs.writeFileSync(file, "- never touch the parser\n");
+		assert.match(await say(session, "files?"), /The session's rules now:\s+- never touch the parser/);
+		await say(session, delegate({ name: "ruled", goal: "RULES REVIEW", worktree: worktree("ruled") }));
+		assert.match((await taskMessage(session, 0)).text, /Goal of: RULES REVIEW knows: - never touch the parser/);
+	} finally {
+		await session.close();
+	}
+});
+
+test("the starter watcher runs as the system prompt says, and wakes the session", async () => {
+	const { main, worktree } = makeRepo("watched");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		await say(session, delegate({ name: "asks", goal: "REVIEW", worktree: worktree("asks") }));
+		await taskMessage(session, 0);
+		const start = /```js\n([^]*?)\n```/.exec(await say(session, "files?"))?.[1];
+		assert.ok(start);
+		await say(session, `script:${start.replace("{ atLeast: 5 }", "{ waiting: 1 }")}`);
+		await session.waitFor(() => session.events.some(isCustom("codemode-result")), 60_000);
+		assert.match(contentText(session.events.find(isCustom("codemode-result"))?.message.content), /task asks has been waiting \d+ min for you \(review\)\n\nThe watcher has ended/);
+	} finally {
+		await session.close();
+	}
+});
+
 test("a task with two commits lands both, each with its own message", async () => {
 	const { main, worktree, landed } = makeRepo("commits");
 	const session = open(main);

@@ -15,9 +15,10 @@ import {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { configPath, describeConfig, readConfig, type RepoConfig, setupText } from "./config.ts";
+import { filesText, readRules } from "./files.ts";
 import { Inbox, type Message } from "./inbox.ts";
 import { type AgentResult, newTask, reportText, resume, run, type Role, type Task } from "./loop.ts";
-import { COMPACT_INSTRUCTIONS, compactLimit, MODE_ENTRY, modeOf } from "./mode.ts";
+import { COMPACT_INSTRUCTIONS, compactLimit, GOAL_ENTRY, goalOf, goalText, MODE_ENTRY, modeOf } from "./mode.ts";
 import { agentName, answerOf, createDeps, describeLive, describeTask, type Live, repoId } from "./runtime.ts";
 
 const DELIVER_EVENT = "deferred:deliver";
@@ -137,7 +138,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 		};
 		state.live.set(task.name, live);
 		save(task);
-		const deps = createDeps({ live, dir: path.join(root, task.name), config, callAgent: (role, prompt) => callAgent(ctx, live, role, prompt), save });
+		const deps = createDeps({ live, dir: path.join(root, task.name), config, callAgent: (role, prompt) => callAgent(ctx, live, role, prompt), rules: () => readRules(root), save });
 		void run(task, deps).then(() => {
 			state.live.delete(task.name);
 			if (state.closing) return;
@@ -251,16 +252,34 @@ export default function orchestrator(pi: ExtensionAPI) {
 		return lines.join("\n") || "No tasks yet.";
 	};
 
+	const setGoal = (goal: string, ctx: ExtensionContext) => {
+		if (!goal) {
+			const current = goalOf(ctx.sessionManager.getBranch());
+			return ctx.ui.notify(current ? `The goal: ${current}` : "No goal is set; /orchestrator goal <text> sets one.", "info");
+		}
+		const cleared = goal === "clear";
+		pi.appendEntry(GOAL_ENTRY, { goal: cleared ? "" : goal });
+		// The system prompt has it from the next run on; the message is for a run that goes on for hours.
+		// It starts no turn, because the goal alone is not a request to do something now.
+		const content = cleared ? "The user has removed the goal of this session." : `The user has set the goal of this session:\n\n${goalText(goal)}`;
+		pi.sendMessage({ customType: TASK_MESSAGE, content, display: true }, { triggerTurn: false });
+		ctx.ui.notify(`${cleared ? "The goal is removed" : "The goal is set"}${state.on ? "." : "; it applies while orchestrator mode is on."}`, "info");
+	};
+
 	pi.registerCommand("orchestrator", {
-		description: "Switch this session into orchestrator mode; /orchestrator off switches back, /orchestrator status lists its tasks",
+		description: "Switch this session into orchestrator mode; also: off, status, goal <text> (a goal only you can change), goal clear",
 		getArgumentCompletions: (prefix) => {
-			const items = ["on", "off", "status"].filter((value) => value.startsWith(prefix.trim())).map((value) => ({ value, label: value }));
+			const items = ["on", "off", "status", "goal"].filter((value) => value.startsWith(prefix.trim())).map((value) => ({ value, label: value }));
 			return items.length > 0 ? items : null;
 		},
 		handler: async (args, ctx) => {
 			const wanted = args.trim() || "on";
-			if (wanted === "status") return ctx.ui.notify(`Orchestrator mode is ${state.on ? "on" : "off"}.\n${summary(ctx)}`, "info");
-			if (wanted !== "on" && wanted !== "off") return ctx.ui.notify("Usage: /orchestrator [on|off|status]", "warning");
+			if (/^goal(\s|$)/.test(wanted)) return setGoal(wanted.slice("goal".length).trim(), ctx);
+			if (wanted === "status") {
+				const goal = goalOf(ctx.sessionManager.getBranch());
+				return ctx.ui.notify(`Orchestrator mode is ${state.on ? "on" : "off"}.${goal ? `\nGoal: ${goal}` : ""}\n${summary(ctx)}`, "info");
+			}
+			if (wanted !== "on" && wanted !== "off") return ctx.ui.notify("Usage: /orchestrator [on|off|status|goal <text>]", "warning");
 			const on = wanted === "on";
 			if (on === state.on) return ctx.ui.notify(`Orchestrator mode is already ${wanted}.`, "info");
 			pi.appendEntry(MODE_ENTRY, { on });
@@ -286,7 +305,14 @@ export default function orchestrator(pi: ExtensionAPI) {
 		const rules = fs.readFileSync(new URL("./rules.md", import.meta.url), "utf-8").trim();
 		const repo = await configFor(ctx.cwd).catch(() => undefined);
 		const facts = repo?.config ? `\n\nThis repo (config: ${repo.file}):\n${describeConfig(repo.config)}` : "";
-		event.systemPromptOptions.sections = { ...event.systemPromptOptions.sections, orchestrator: rules + facts };
+		const root = sessionRoot(ctx);
+		fs.mkdirSync(root, { recursive: true });
+		const goal = goalOf(ctx.sessionManager.getBranch());
+		event.systemPromptOptions.sections = {
+			...event.systemPromptOptions.sections,
+			orchestrator: `${rules}\n\n${filesText(root)}${facts}`,
+			...(goal ? { session_goal: goalText(goal) } : {}),
+		};
 	});
 
 	pi.events.on(DELIVER_EVENT, (data) => {

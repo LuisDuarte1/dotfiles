@@ -30,9 +30,10 @@ export interface Task {
 	note?: string;
 	attempts: { check: number; spec: number; revise: number };
 	committed: boolean;
-	// Finished commits below the one the current spec is for; missing in tasks that an older version
-	// saved, where every commit was amended into the one before.
+	// Finished commits below the one the current spec is for, and the session rules each role has seen;
+	// both are missing in tasks that an older version saved.
 	finished?: number;
+	rulesSent?: Partial<Record<Role, string>>;
 	interrupted?: boolean;
 	results: StepResult[];
 	report?: string;
@@ -65,6 +66,7 @@ export interface Deps {
 	save(task: Task): void;
 	checkCommand(task: Task): string;
 	commands(task: Task): string;
+	rules(): string;
 	now(): number;
 }
 
@@ -151,10 +153,21 @@ function end(task: Task, deps: Deps, status: "landed" | "stopped" | "failed", wh
 	deps.save(task);
 }
 
+// Every agent gets the session's rules with its first prompt, and again with the next one after they
+// changed, so a rule the user gives now also reaches the tasks that are already running.
+function newRules(task: Task, deps: Deps, role: Role): string {
+	const rules = deps.rules().trim();
+	const sent = task.rulesSent?.[role] ?? "";
+	if (rules === sent) return "";
+	task.rulesSent = { ...task.rulesSent, [role]: rules };
+	if (!rules) return "\n\nThe rules of this session that you got earlier no longer apply.";
+	return `\n\n# Rules of this session\n\nThey come from the user, on top of the repo's own rules${sent ? ", and replace the ones you got earlier" : ""}.\n\n${rules}`;
+}
+
 async function ask(task: Task, deps: Deps, role: Role, prompt: string): Promise<string | undefined> {
 	const intro = task.interrupted ? "You were interrupted. Look at what is already done, then go on.\n\n" : "";
 	task.interrupted = undefined;
-	const result = await deps.agent(task, role, intro + prompt);
+	const result = await deps.agent(task, role, intro + prompt + newRules(task, deps, role));
 	task.cost += result.cost ?? 0;
 	if (role === "implementer") task.steers.push(...(result.steers ?? []));
 	if (result.status === "done") return result.text;

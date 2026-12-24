@@ -99,6 +99,7 @@ export interface DepsInit {
 	dir: string;
 	config: RepoConfig;
 	callAgent(role: Role, prompt: string): Promise<AgentResult>;
+	rules(): string;
 	save(task: Task): void;
 }
 
@@ -106,7 +107,7 @@ export function agentName(task: Task, role: Role): string {
 	return role === "reasoner" ? task.name : `${task.name}-impl`;
 }
 
-export function createDeps({ live, dir, config, callAgent, save }: DepsInit): Deps {
+export function createDeps({ live, dir, config, callAgent, rules, save }: DepsInit): Deps {
 	const { signal } = live.controller;
 	const logs = path.join(dir, "logs");
 	fs.mkdirSync(logs, { recursive: true });
@@ -160,6 +161,7 @@ export function createDeps({ live, dir, config, callAgent, save }: DepsInit): De
 			fs.writeFileSync(file, `${text}\n`);
 			return file;
 		},
+		rules,
 		save,
 		checkCommand: (task) => [CHECK, "--dir", task.worktree, ...base(task)].map(quoted).join(" "),
 		commands: (task) => describeConfig(config, task.base),
