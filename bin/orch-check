@@ -32,6 +32,7 @@ the origin URL with dashes (github.com-owner-name). Keys:
   check    Compile and lint.            test      The tests.
   measure  Benchmarks or similar.       base      Branch the work lands on.
   slots    Commands that may run at once in this repo (default 3).
+  measureSlots  Measurements that may run at once (default 1).
 Commands run in the worktree with ORCH_FILES (changed files, one per line) and
 ORCH_BASE set.
 
@@ -145,13 +146,13 @@ run_format() {
 }
 
 # First come, first served: each waiter leaves a ticket, and only the oldest living one may take a
-# slot. A measurement has one slot of its own, so two never disturb each other.
+# slot. Measurements have slots of their own, one by default, so that two never disturb each other.
 queued=0 ticket=""
 trap 'rm -f "$ticket"' EXIT
 take_slot() {
     local pool="$STATE_DIR/slots/$repo" slots start ahead other i said=-1
     slots=$(jq -r '.slots // 3' "$config")
-    if [[ "$step" == measure ]]; then pool="$pool/measure"; slots=1; fi
+    if [[ "$step" == measure ]]; then pool="$pool/measure"; slots=$(jq -r '.measureSlots // 1' "$config"); fi
     mkdir -p "$pool/waiting"
     ticket="$pool/waiting/$(date +%s%N)-$$"
     : > "$ticket"

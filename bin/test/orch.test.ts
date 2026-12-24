@@ -138,6 +138,15 @@ test("a server the check leaves behind does not keep the slot", async () => {
 	assert.ok(Date.now() - started < 10_000);
 });
 
+test("measurements run one at a time unless the config allows more", async () => {
+	for (const [measureSlots, together] of [[undefined, false], [2, true]] as const) {
+		const { root, run, ready } = repo({ measure: 'echo start >> "$XDG_CACHE_HOME/order"; sleep 1; echo end >> "$XDG_CACHE_HOME/order"', measureSlots });
+		await ready;
+		await Promise.all([run("orch-check", ["--step", "measure"]), run("orch-check", ["--step", "measure"])]);
+		assert.equal(readFileSync(path.join(root, "cache", "order"), "utf-8").startsWith("start\nstart"), together);
+	}
+});
+
 test("an amend never rewrites somebody else's commit", async () => {
 	const { main, work, git, run, message, ready } = repo();
 	await ready;
