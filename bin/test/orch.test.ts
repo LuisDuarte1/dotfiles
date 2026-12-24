@@ -138,6 +138,46 @@ test("a server the check leaves behind does not keep the slot", async () => {
 	assert.ok(Date.now() - started < 10_000);
 });
 
+test("a step that passed is skipped for the same code, and only for that", async () => {
+	const { root, work, git, run, configure, ready } = repo({ check: 'echo ran >> "$XDG_CACHE_HOME/count"; echo details' });
+	await ready;
+	const count = () => readFileSync(path.join(root, "cache", "count"), "utf-8").split("\n").length - 1;
+	write(work, "app.txt", "changed\n");
+	write(work, "new.txt", "new\n");
+	assert.equal((await run("orch-check")).code, 0);
+
+	const log = path.join(root, "again.log");
+	const skipped = await run("orch-check", ["--log", log]);
+	assert.match(skipped.out, /^check passed \(check ran 0s, waited 0s\), already on this exact code 0 min ago\n$/);
+	assert.equal(readFileSync(log, "utf-8"), "details\n", "the output is there for whoever judges it");
+	git(work, "add", "-A");
+	git(work, "commit", "-q", "-m", "the same code, committed");
+	await run("orch-check");
+	assert.equal(count(), 1, "a commit does not change the code");
+
+	await run("orch-check", ["--again"]);
+	assert.equal(count(), 2);
+	write(work, "new.txt", "newer\n");
+	await run("orch-check");
+	assert.equal(count(), 3, "an edit runs it again");
+	await configure({ base: "origin/main", check: 'echo ran >> "$XDG_CACHE_HOME/count"; echo other' });
+	await run("orch-check");
+	assert.equal(count(), 4, "and so does another command");
+});
+
+test("failures and measurements are never skipped, nor is code that changed while the step ran", async () => {
+	const { root, work, run, ready } = repo({
+		check: 'echo ran >> "$XDG_CACHE_HOME/count"; false',
+		measure: 'echo ran >> "$XDG_CACHE_HOME/count"',
+		test: 'echo ran >> "$XDG_CACHE_HOME/count"; echo edited >> app.txt',
+	});
+	await ready;
+	for (const step of ["check", "check", "measure", "measure", "test"]) await run("orch-check", ["--step", step]);
+	write(work, "app.txt", "one\ntwo\nthree\n");
+	await run("orch-check", ["--step", "test"]);
+	assert.equal(readFileSync(path.join(root, "cache", "count"), "utf-8"), "ran\n".repeat(6));
+});
+
 test("measurements run one at a time unless the config allows more", async () => {
 	for (const [measureSlots, together] of [[undefined, false], [2, true]] as const) {
 		const { root, run, ready } = repo({ measure: 'echo start >> "$XDG_CACHE_HOME/order"; sleep 1; echo end >> "$XDG_CACHE_HOME/order"', measureSlots });

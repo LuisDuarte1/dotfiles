@@ -33,6 +33,9 @@ the origin URL with dashes (github.com-owner-name). Keys:
   measure  Benchmarks or similar.       base      Branch the work lands on.
   slots    Commands that may run at once in this repo (default 3).
   measureSlots  Measurements that may run at once (default 1).
+A check or test that passed is not run again for the same code, base and
+commands; measurements always run.
+
 Commands run in the worktree with ORCH_FILES (changed files, one per line) and
 ORCH_BASE set.
 
@@ -41,6 +44,7 @@ Options:
   --base REF    Compare with REF instead of the configured base
   --step STEP   format, check (default), test or measure
   --log FILE    Full output (default: under ~/.cache/orchestrator/logs)
+  --again       Run the step even if it has passed on this exact code
   --repo-id     Print <repo> and exit
   -h, --help    Show this help
 
@@ -52,13 +56,14 @@ Examples:
 HELP
 }
 
-dir="$PWD" base="" step="check" log="" print_id=0
+dir="$PWD" base="" step="check" log="" print_id=0 again=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dir)     dir="$2"; shift 2 ;;
         --base)    base="$2"; shift 2 ;;
         --step)    step="$2"; shift 2 ;;
         --log)     log="$2"; shift 2 ;;
+        --again)   again=1; shift ;;
         --repo-id) print_id=1; shift ;;
         --help|-h) show_help; exit 0 ;;
         *)         error "Unknown option: $1"; show_help; exit 2 ;;
@@ -181,6 +186,25 @@ take_slot() {
     done
 }
 
+# Names the code as it is now, uncommitted edits included, with its base and the repo's commands and
+# their scripts. Fails when git cannot name all of it, as with edits inside a submodule.
+code_key() {
+    local tmp tree objects
+    git status --short | grep -qE '^[^?][m?] ' && return 1
+    tmp=$(mktemp -d)
+    objects=$(git rev-parse --path-format=absolute --git-path objects)
+    mkdir "$tmp/objects"
+    cp "$(git rev-parse --path-format=absolute --git-path index)" "$tmp/index" 2>/dev/null || true
+    # The snapshot's objects go to the temp directory, so checks leave nothing behind in the repo.
+    # It is only needed for its name, and a commit writes the same objects again.
+    tree=$(
+        export GIT_INDEX_FILE="$tmp/index" GIT_OBJECT_DIRECTORY="$tmp/objects" GIT_ALTERNATE_OBJECT_DIRECTORIES="$objects"
+        git add -A 2>/dev/null && git write-tree 2>/dev/null
+    ) || { rm -rf "$tmp"; return 1; }
+    rm -rf "$tmp"
+    { echo "$tree $(git merge-base "$base" HEAD) $base $step"; cat "$CONFIG_DIR/$repo"*; } | sha256sum | cut -c1-40
+}
+
 run_format || exit 1
 [[ "$step" == format ]] && { success "formatted"; exit 0; }
 
@@ -188,6 +212,14 @@ command=$(jq -r --arg step "$step" '.[$step] // empty' "$config")
 if [[ -z "$command" ]]; then
     [[ "$step" == check ]] && { error "$config has no check command"; exit 2; }
     info "no $step command configured, skipped"
+    exit 0
+fi
+
+key="" passed="$STATE_DIR/passed/$repo"
+if [[ "$step" != measure ]]; then key=$(code_key) || key=""; fi
+if [[ -n "$key" && "$again" -eq 0 && -f "$passed/$key" ]]; then
+    cp "$passed/$key" "$log"
+    success "$step passed ($step ran 0s, waited 0s), already on this exact code $((($(date +%s) - $(stat -c %Y "$passed/$key")) / 60)) min ago"
     exit 0
 fi
 
@@ -203,6 +235,13 @@ status=0
 bash -c "$(expand "$command" "${files[@]}")" >>"$log" 2>&1 9>&- || status=$?
 took="${step} ran $((SECONDS - start))s, waited ${queued}s"
 if [[ "$status" -eq 0 ]]; then
+    # Only if nobody edited the code while the step ran, because then it is unknown what passed.
+    # The output is kept as well, since a reviewer reads it when the step is skipped.
+    if [[ -n "$key" && "$(code_key || true)" == "$key" ]]; then
+        mkdir -p "$passed"
+        find "$passed" -type f -mtime +7 -delete
+        tail -c 200000 "$log" > "$passed/$key.$$" && mv "$passed/$key.$$" "$passed/$key"
+    fi
     success "$step passed ($took)"
     exit 0
 fi
