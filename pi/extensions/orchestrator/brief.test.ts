@@ -28,16 +28,23 @@ test("a place is quoted once, and named after that", () => {
 
 test("what cannot be quoted is refused, with every reason at once", () => {
 	assert.throws(
-		() => expand(root, "@@file b.ts\n@@file a.ts:9\n@@run grep nothing a.ts\n@@run seq 500\n```\nfn main() {}\n```\n@@file a.ts:3-2"),
+		() => expand(root, "@@file b.ts\n@@file a.ts:9\n@@run exec sleep 2\n@@run seq 500\n```\nfn main() {}\n```\n@@file a.ts:3-2", MAX_BRIEF_TOKENS, 50),
 		(error: Error) => {
 			assert.match(error.message, /^Not handed over\. Fix this and call it again/);
-			for (const reason of [/line 1: ENOENT/, /line 2: a\.ts has 4 lines, asked for 9-9/, /line 3: no output \(status 1\): grep nothing/, /line 4: 500 lines of output, at most 400/, /line 5: a code block that you typed/, /line 8: a\.ts has 4 lines, asked for 3-2/]) assert.match(error.message, reason);
+			for (const reason of [/line 1: ENOENT/, /line 2: a\.ts has 4 lines, asked for 9-9/, /line 3:.*ETIMEDOUT.*exec sleep 2/, /line 4: 500 lines of output, at most 400/, /line 5: a code block that you typed/, /line 8: a\.ts has 4 lines, asked for 3-2/]) assert.match(error.message, reason);
 			assert.equal(error.message.match(/^- /gm)?.length, 6);
 			return true;
 		},
 	);
+	assert.throws(() => expand(path.join(root, "missing-dir"), "@@run echo hi"), /line 1:.*ENOENT.*echo hi/);
 	assert.throws(() => expand(root, "  "), /it is empty/);
 	assert.throws(() => expand(root, "word ".repeat(50_000)), /about 69444 tokens, at most 60000/);
+});
+
+test("a @@run with no output is accepted with its exit code", () => {
+	assert.equal(expand(root, "@@run grep nothing a.ts").text, "``` $ grep nothing a.ts\n(no output, exit 1)\n```");
+	assert.equal(expand(root, "@@run true").text, "``` $ true\n(no output, exit 0)\n```");
+	assert.match(expand(root, "@@run grep foo missing.ts").text, /^``` \$ grep foo missing\.ts\n\(no output, exit 2\)\n[^\n]*missing\.ts[^\n]*\n```$/);
 });
 
 test("a custom token limit applies and too-long refusals list the largest quotes", () => {

@@ -54,7 +54,7 @@ export function registerHandovers(pi: ExtensionAPI): void {
 			description: [
 				"Hand a brief or answers over to the reasoner. Your turn ends here.",
 				"In `markdown`, a line `@@file path:10-40` is replaced by those lines of the file, and a line `@@run command` by what the command prints, both copied by a program.",
-				"Paths and commands are relative to `worktree`. It is refused, with the reasons, when a file, a range or an output does not exist, when you typed a code block yourself, or when it is too long.",
+				"Paths and commands are relative to `worktree`. A command that prints nothing is kept with its exit code. It is refused, with the reasons, when a file or range does not exist, when a command fails to start, times out or prints too many lines, when you typed a code block yourself, or when it is too long.",
 				"After a refusal you may omit `markdown` and pass `drop` or `replace` to edit your last draft by its 1-based line numbers instead of sending the whole text again.",
 			].join(" "),
 			promptSnippet: "Hand a brief or answers over to the reasoner, with quotes copied by a program",

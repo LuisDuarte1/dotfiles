@@ -62,7 +62,7 @@ function block(title: string, text: string): string {
 
 // Turns a draft into the brief: code puts in every quote, so what the reasoner reads is what the file
 // or the command says. A model that types a quote shortens it or gets a number wrong, and nobody sees it.
-export function expand(root: string, draft: string, maxTokens = MAX_BRIEF_TOKENS): Brief {
+export function expand(root: string, draft: string, maxTokens = MAX_BRIEF_TOKENS, runTimeoutMs = RUN_TIMEOUT_MS): Brief {
 	const errors: string[] = [];
 	const parts: string[] = [];
 	const seen = new Set<string>();
@@ -117,11 +117,16 @@ export function expand(root: string, draft: string, maxTokens = MAX_BRIEF_TOKENS
 			for (const number of numbers) seen.add(`${full}:${number}`);
 			quote(index + 1, `${name}:${first}-${last}`, numbers.map((number) => `${number} ${lines[number - 1]}`).join("\n"));
 		} else if (run) {
-			const { stdout, stderr, status, error } = spawnSync("bash", ["-c", run[1]], { cwd: root, encoding: "utf-8", timeout: RUN_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 });
+			const { stdout, stderr, status, signal, error } = spawnSync("bash", ["-c", run[1]], { cwd: root, encoding: "utf-8", timeout: runTimeoutMs, maxBuffer: 32 * 1024 * 1024 });
 			const count = (stdout ?? "").trimEnd().split("\n").length;
 			if (error) errors.push(`${at}: ${error.message}: ${run[1]}`);
-			else if (!stdout.trim()) errors.push(`${at}: no output (status ${status}): ${run[1]} ${stderr.slice(0, 300)}`.trim());
-			else if (count > MAX_RUN_LINES) errors.push(`${at}: ${count} lines of output, at most ${MAX_RUN_LINES} are useful; narrow it down: ${run[1]}`);
+			// Empty output is often the answer itself (e.g. a search with no callers), so record
+			// it with the exit code instead of refusing; spawn failures and timeouts still refuse.
+			else if (!stdout.trim()) {
+				const note = `(no output, exit ${status ?? signal ?? "unknown"})`;
+				const err = stderr?.trim() ? `\n${stderr.trim().slice(0, 300)}` : "";
+				quote(index + 1, `$ ${run[1]}`, `${note}${err}`);
+			} else if (count > MAX_RUN_LINES) errors.push(`${at}: ${count} lines of output, at most ${MAX_RUN_LINES} are useful; narrow it down: ${run[1]}`);
 			else quote(index + 1, `$ ${run[1]}`, stdout);
 		} else parts.push(line);
 	});
