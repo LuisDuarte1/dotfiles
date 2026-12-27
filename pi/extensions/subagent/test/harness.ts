@@ -49,6 +49,7 @@ export function makeSandbox(
 	const env: NodeJS.ProcessEnv = { ...process.env, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1", XDG_RUNTIME_DIR: root };
 	delete env.PI_CODING_AGENT;
 	delete env.PI_RELOAD_BROADCAST;
+	delete env.PI_SUBAGENT_CHILD;
 	return { agentDir, cwd, env, cleanup: () => fs.rmSync(root, { recursive: true, force: true }) };
 }
 

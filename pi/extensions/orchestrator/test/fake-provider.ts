@@ -1,6 +1,7 @@
 // Offline models for the orchestrator e2e tests: `fake/parent` runs the tool call or script in its
 // prompt, `fake/reasoner` and `fake/implementer` follow directives in the task's goal.
 
+import * as fs from "node:fs";
 import { type AssistantMessage, createAssistantMessageEventStream, type JsonObject, type Message } from "@earendil-works/pi-ai";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
@@ -81,23 +82,26 @@ function reasoner(users: string[]): AssistantMessage["content"] {
 	return text(spec(`${goal}${rules} (${users.length} prompts)`, goal.includes("REVIEW") ? "yes: public API" : "no: small"));
 }
 
+// Only the first build in a worktree is slow: a task that goes on after a restart can get a new
+// thread, which looks like a first run, and its test would sit out the whole sleep.
 function implementer(users: string[], results: string[], turn: number): AssistantMessage["content"] {
 	const all = users.join("\n");
 	const last = users.at(-1) ?? "";
-	if (users.length === 1 && users[0].includes("SLEEP4")) {
+	if (users.length === 1 && users[0].includes("SLEEP8")) {
 		if (turn === 0) return call("bash", { command: "echo prep", timeout: 30 });
-		if (turn === 1) return call("bash", { command: `sleep 4; echo change-${users.length} >> app.txt`, timeout: 60 });
+		if (turn === 1) return call("bash", { command: `sleep 8; echo change-${users.length} >> app.txt`, timeout: 60 });
 		return text(`STATUS: done\nChanged app.txt (${results.length}).`);
 	}
-	const slow = users.length === 1 && users[0].includes("SLOW") ? "sleep 30; " : "";
-	if (turn === 0) {
-		if (last.includes("stopped at a conflict")) {
-			return call("bash", { command: "grep -q '^<<<<<<<' app.txt && printf 'upstream\\nchange-resolved\\n' > app.txt", timeout: 60 });
-		}
-		if (all.includes("CONFLICT")) return call("bash", { command: "printf 'change-1\\n' > app.txt", timeout: 60 });
-		return call("bash", { command: `${slow}echo change-${users.length} >> app.txt`, timeout: 60 });
+	if (turn > 0) return text(`STATUS: done\nChanged app.txt (${results.length}).`);
+	if (last.includes("stopped at a conflict")) {
+		return call("bash", { command: "grep -q '^<<<<<<<' app.txt && printf 'upstream\\nchange-resolved\\n' > app.txt", timeout: 60 });
 	}
-	return text(`STATUS: done\nChanged app.txt (${results.length}).`);
+	if (all.includes("CONFLICT")) return call("bash", { command: "printf 'change-1\\n' > app.txt", timeout: 60 });
+	const worktree = /worktree (\S+?)\./.exec(all)?.[1];
+	const marker = worktree ? `${worktree}.slow` : undefined;
+	const slow = users.length === 1 && users[0].includes("SLOW") && (!marker || !fs.existsSync(marker));
+	if (slow && marker) fs.writeFileSync(marker, "");
+	return call("bash", { command: `${slow ? "sleep 30; " : ""}echo change-${users.length} >> app.txt`, timeout: 60 });
 }
 
 // pi appends a system message with only the sections that changed, so the newest message that has a
