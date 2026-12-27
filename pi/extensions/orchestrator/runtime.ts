@@ -16,6 +16,7 @@ const LAND_SCRIPT = path.join(BIN, "orch-land");
 
 const MAX_OUTPUT = 6_000;
 const MAX_DIFF = 40_000;
+const MAX_WHOLE_DIFF = 250_000;
 const TAIL: Record<string, number> = { check: 500, test: 2_000, measure: 8_000 };
 
 const plain = (text: string) => text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, "");
@@ -153,19 +154,24 @@ export function createDeps({ live, dir, config, callAgent, rules, save }: DepsIn
 			return { step: "push", code: ran.code, seconds: ran.seconds, output: tail(ran.output, MAX_OUTPUT), ...(ran.code === 0 ? { commit: await head(task), commits: await commits(task) } : {}) };
 		},
 		changed: async (task) => (await git(task, "status", "--porcelain")) !== "",
-		async diff(task) {
+		async diff(task, { whole } = {}) {
 			// From where the branch left its base, because a task can have several commits, and one that is
 			// judged alone hides what the earlier ones did.
 			const from = await start(task);
 			const list = `Commits:\n${(await commits(task)).map((commit) => `- ${commit}`).join("\n")}\n\n`;
 			const diff = await git(task, "diff", from, "HEAD");
-			if (diff.length <= MAX_DIFF) return `${list}\`\`\`\`diff\n${diff}\n\`\`\`\``;
+			if (diff.length <= (whole ? MAX_WHOLE_DIFF : MAX_DIFF)) return `${list}\`\`\`\`diff\n${diff}\n\`\`\`\``;
 			const file = path.join(dir, "change.diff");
 			fs.writeFileSync(file, diff);
-			return `${list}The diff is large, so read it in ${file}. Overview:\n\n${await git(task, "diff", "--stat", from, "HEAD")}`;
+			return `${list}The diff is large, so ${whole ? "ask your scout for the parts you need, it is" : "read it"} in ${file}. Overview:\n\n${await git(task, "diff", "--stat", from, "HEAD")}`;
 		},
 		saveSpec(_task, number, text) {
 			const file = path.join(dir, `spec-${number}.md`);
+			fs.writeFileSync(file, `${text}\n`);
+			return file;
+		},
+		saveBrief(_task, number, text) {
+			const file = path.join(dir, `brief-${number}.md`);
 			fs.writeFileSync(file, `${text}\n`);
 			return file;
 		},

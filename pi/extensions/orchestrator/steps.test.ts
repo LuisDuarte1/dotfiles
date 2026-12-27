@@ -2,10 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "node:fs";
 import type { JournalEntry } from "./flow.ts";
-import { type AgentResult, LAND, newTask, reportText, type Role, type Task } from "./loop.ts";
+import { type AgentResult, LAND, newTask, reportText, type Role as LoopRole, type Task } from "./loop.ts";
 import { SPEC_SECTIONS } from "./reply.ts";
 import { type Continue, continueTask, type FlowDeps, LIMITS, nameOf, runTask } from "./steps.ts";
 
+const DEFAULT = fs.readFileSync(new URL("./flows/default.js", import.meta.url), "utf-8");
 const DIRECT = fs.readFileSync(new URL("./flows/direct.js", import.meta.url), "utf-8");
 const journals = new WeakMap<Task, JournalEntry[]>();
 const flows = new WeakMap<Task, string>();
@@ -24,14 +25,17 @@ const spec = (verdict = "spec", over: Record<string, string> = {}) =>
 const LANDS = "VERDICT: land\n## Why\n+12% (4 of 4 pairs)";
 const DONE = "STATUS: done\nChanged app.ts.";
 
+type Role = LoopRole | "scout";
 type Answer = string | AgentResult;
 
 // Plays a script: each role answers with its next line, each command with its next exit status, and
 // a command without one passes. The prompts are kept, because they are the whole interface.
-function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: number[]; prepare?: number[]; push?: number[]; changed?: boolean[]; rules?: string[]; commits?: string[] }) {
-	const prompts: { role: Role; prompt: string }[] = [];
+function play(script: { reasoner: Answer[]; scout?: Answer[]; implementer?: Answer[]; check?: number[]; prepare?: number[]; push?: number[]; changed?: boolean[]; rules?: string[]; commits?: string[] }) {
+	const prompts: { role: string; prompt: string }[] = [];
 	const saves: string[] = [];
 	let now = 0;
+	const briefs: string[] = [];
+	const equipped: (string[] | undefined)[] = [];
 	const next = (role: Role): AgentResult => {
 		const answer = script[role]?.shift();
 		assert.ok(answer !== undefined, `unexpected call of the ${role}`);
@@ -40,6 +44,7 @@ function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: numb
 	const deps: FlowDeps = {
 		agent: async (_task, agent, prompt) => {
 			prompts.push({ role: nameOf(agent) as Role, prompt });
+			equipped.push(agent.tools);
 			return next(nameOf(agent) as Role);
 		},
 		head: async () => "abc1234",
@@ -54,7 +59,8 @@ function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: numb
 		},
 		push: async () => ({ step: "push", code: script.push?.shift() ?? 0, seconds: 1, output: "app.ts", commit: "abc1234", commits: script.commits }),
 		changed: async () => script.changed?.shift() ?? true,
-		diff: async () => "+new line",
+		diff: async (_task, options) => (options?.whole ? "+the whole diff" : "+new line"),
+		saveBrief: (_task, number, text) => (briefs.push(text), `/tasks/t/brief-${number}.md`),
 		saveSpec: (_task, number) => `/tasks/t/spec-${number}.md`,
 		save: (task) => void saves.push(`${task.step}:${task.status}`),
 		checkCommand: (task) => `orch-check --dir ${task.worktree}`,
@@ -62,7 +68,7 @@ function play(script: { reasoner: Answer[]; implementer?: Answer[]; check?: numb
 		rules: () => (script.rules && script.rules.length > 1 ? script.rules.shift() : script.rules?.[0]) ?? "",
 		now: () => (now += 60_000),
 	};
-	return { deps, prompts, saves };
+	return { deps, prompts, saves, briefs, equipped };
 }
 
 const task = (over: Partial<Task> = {}) => newTask({ version: 2, name: "t", goal: "make it fast", worktree: "/w", ...over }, 0);
@@ -357,4 +363,62 @@ test("the report names the flow, what it sets, and what each agent cost", async 
 	const { deps } = play({ reasoner: [spec(), LANDS], implementer: [DONE] });
 	const t = await run(task({ flow: { name: "direct", args: {}, agents: [{ role: "reasoner", tools: ["read", "grep"] }, { role: "implementer", model: "p/z" }] } }), deps);
 	assert.match(reportText(t, 34 * 60_000), /Took 34 min, flow `direct` \(reasoner with read, grep; implementer on p\/z\), 1 spec, \$0\.30 \(reasoner \$0\.20, implementer \$0\.10\)\./);
+});
+
+const handed = (text: string): AgentResult => ({ status: "done", text: "", cost: 0, handover: [{ tool: "hand_over", data: { text } }] });
+const asks = (...questions: string[]): AgentResult => ({ status: "done", text: "Let me ask.", cost: 0.1, handover: [{ tool: "ask_scout", data: { questions } }] });
+
+test("with a scout the reasoner gets a brief, asks, and judges the whole diff in the same thread", async () => {
+	const { deps, prompts, briefs, equipped } = play({ scout: [handed("fn main() is in main.rs"), handed("called twice"), handed("p50 is 3 ms")], reasoner: [asks("who calls main?", "what does it return?"), spec(), asks("what was p50?"), LANDS], implementer: [DONE] });
+	const t = await run(inFlow(DEFAULT, { context: "hot path" }), deps);
+	assert.equal(t.status, "landed", t.why ?? "");
+	assert.deepEqual(prompts.map((p) => p.role), ["scout", "reasoner", "scout", "reasoner", "implementer", "reasoner", "scout", "reasoner"]);
+	assert.deepEqual(steps(t), ["brief", "spec", "build", "check", "test", "judge", "land"]);
+	assert.deepEqual(equipped.map((tools) => tools?.join()), [undefined, "ask_scout", undefined, "ask_scout", undefined, "ask_scout", undefined, "ask_scout"]);
+	assert.match(prompts[0].prompt, /^Write the brief for a spec[^]*# Goal\n\nmake it fast[^]*hot path[^]*Worktree: \/w/);
+	assert.match(prompts[1].prompt, /Your scout has read the code there\.[^]*# The brief of your scout[^]*fn main\(\) is in main\.rs/);
+	assert.doesNotMatch(prompts[1].prompt, /Read the code there too/);
+	assert.match(prompts[2].prompt, /^The reasoner asks:\n\n1\. who calls main\?\n2\. what does it return\?\n\nHand the answers over/);
+	assert.match(prompts[3].prompt, /^Your scout answers:\n\ncalled twice$/);
+	assert.match(prompts[5].prompt, /\+the whole diff/);
+	assert.match(prompts[6].prompt, /now has the change that the reasoner judges[^]*- test: \/logs\/test\.log[^]*what was p50/);
+	assert.deepEqual(briefs, ["fn main() is in main.rs", "called twice", "p50 is 3 ms"]);
+});
+
+test("a restart between a question and its answer asks the scout again, not the reasoner", async () => {
+	const { deps, prompts } = play({ scout: [handed("brief"), { status: "error", text: "pi ends here" }, handed("twice")], reasoner: [asks("who calls it?"), spec(), LANDS], implementer: [DONE] });
+	const t = await run(inFlow(DEFAULT), deps);
+	assert.deepEqual([t.status, t.step, t.asked], ["failed", "spec", ["who calls it?"]]);
+	resume(t, {}, 0);
+	assert.equal((await run(t, deps)).status, "landed");
+	assert.deepEqual(prompts.map((p) => p.role), ["scout", "reasoner", "scout", "scout", "reasoner", "implementer", "reasoner"]);
+	assert.match(prompts[3].prompt, /You were interrupted[^]*who calls it\?/);
+	assert.match(prompts[4].prompt, /^Your scout answers:\n\ntwice$/);
+});
+
+test("the seventh question is refused, and one that only asks is stopped", async () => {
+	const many = (n: number) => Array.from({ length: n }, (_, i) => asks(`question ${i}`));
+	const good = play({ scout: Array.from({ length: 7 }, () => handed("x")), reasoner: [...many(7), spec(), LANDS], implementer: [DONE] });
+	assert.equal((await run(inFlow(DEFAULT), good.deps)).status, "landed");
+	assert.match(good.prompts[14].prompt, /^Nobody answers: you have asked 6 times in this step\. Decide with what you have/);
+	const bad = play({ scout: Array.from({ length: 7 }, () => handed("x")), reasoner: many(20) });
+	const t = await run(inFlow(DEFAULT), bad.deps);
+	assert.equal(t.status, "failed");
+	assert.match(t.why ?? "", /only asks and never decides[^]*question 8/);
+});
+
+test("a scout that only talks is told how to hand over, and then the task fails", async () => {
+	const { deps, prompts } = play({ scout: ["Here is the brief: fn main()", handed("real quotes")], reasoner: ["VERDICT: stop\n## Why\nno"] });
+	await run(inFlow(DEFAULT), deps);
+	assert.match(prompts[1].prompt, /^Nothing has reached the reasoner: only `hand_over` does/);
+	assert.doesNotMatch(prompts[2].prompt, /Here is the brief: fn main/);
+	const mute = play({ scout: ["a", "b", "c"], reasoner: [] });
+	assert.match((await run(inFlow(DEFAULT), mute.deps)).why ?? "", /did not hand anything over\. Its last reply:\n\nc/);
+});
+
+test("a scout that joins later is told what the task is", async () => {
+	const { deps, prompts } = play({ scout: [handed("in main.rs")], reasoner: [spec(), asks("where is it?"), LANDS], implementer: [DONE] });
+	const t = await run(inFlow(DEFAULT.replace("{ brief: await scout.brief() }", "")), deps);
+	assert.equal(t.status, "landed", t.why ?? "");
+	assert.match(prompts[3].prompt, /^You are the scout of this task\.\n\n# Goal\n\nmake it fast[^]*# The spec[^]*now has the change[^]*where is it\?/);
 });

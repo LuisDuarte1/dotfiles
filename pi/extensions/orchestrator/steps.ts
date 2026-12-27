@@ -1,8 +1,9 @@
+import { ASK_SCOUT, HAND_OVER } from "./brief.ts";
 import { type AgentSpec, type Call, Halt, isReasoning, type JournalEntry, runFlow, stepAt } from "./flow.ts";
 import { type AgentResult, buildPrompt, conflictNote, type Deps, end, judgePrompt, LAND, LIMITS as LOOP_LIMITS, newRules, quote, retryNote, specPrompt, type StepResult, type Task, type Wait } from "./loop.ts";
 import { parseBuild, parseReply, type Reply, type Verdict } from "./reply.ts";
 
-export const LIMITS = { ...LOOP_LIMITS, runs: 60 } as const;
+export const LIMITS = { ...LOOP_LIMITS, runs: 60, asks: 6 } as const;
 
 const SPECS: readonly Verdict[] = ["spec", "revise", "next", "ask", "stop"];
 const VERDICTS: readonly Verdict[] = ["land", "revise", "next", "spec", "stop", "ask"];
@@ -11,6 +12,7 @@ export interface FlowDeps extends Omit<Deps, "agent" | "prepare"> {
 	agent(task: Task, agent: AgentSpec, prompt: string): Promise<AgentResult>;
 	prepare(task: Task, options?: { measure?: boolean }): ReturnType<Deps["prepare"]>;
 	head(task: Task): Promise<string>;
+	saveBrief(task: Task, number: number, text: string): string;
 }
 
 interface Verification {
@@ -40,20 +42,65 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 
 	// One prompt to an agent. The limit is the last line of defence: a flow is a script that somebody
 	// wrote for the occasion, and a loop in it that never ends would otherwise only show on the bill.
-	const talk = async (agent: AgentSpec, prompt: string): Promise<string> => {
+	const talk = async (agent: AgentSpec, prompt: string): Promise<AgentResult> => {
 		const name = nameOf(agent);
 		if ((task.runs ?? 0) >= LIMITS.runs) pause("runs", "spec", `Its agents have run ${task.runs} times. Look at what it is doing before it goes on.`);
 		task.runs = (task.runs ?? 0) + 1;
 		const intro = task.interrupted ? "You were interrupted. Look at what is already done, then go on.\n\n" : "";
 		task.interrupted = undefined;
-		const result = await deps.agent(task, agent, intro + prompt + newRules(task, deps, name));
+		// Whoever can ask gets nothing else, so it cannot start to search after all. A flow may say otherwise.
+		// Without this the rule would depend on the prompt, which an expensive reasoner reads past.
+		const equipped = agent.asks && !agent.tools ? { ...agent, tools: [ASK_SCOUT] } : agent;
+		const result = await deps.agent(task, equipped, intro + prompt + newRules(task, deps, name));
 		task.cost += result.cost ?? 0;
 		task.costs = { ...task.costs, [name]: (task.costs?.[name] ?? 0) + (result.cost ?? 0) };
 		if (agent.role === "implementer") task.steers.push(...(result.steers ?? []));
-		if (result.status === "done") return result.text;
+		if (result.status === "done") return result;
 		task.interrupted = true;
 		if (result.status === "stopped") return finish("stopped", `The ${name} was stopped while it worked on the ${task.step} step.`);
 		return finish("failed", `The ${name} ended with an error: ${result.text}`);
+	};
+
+	// The text of a brief or of answers. Only what was handed over counts, because in a normal reply the
+	// scout could have typed its quotes.
+	const handedOver = async (scout: AgentSpec, prompt: string): Promise<string> => {
+		let next = prompt;
+		for (let tries = 0; ; tries++) {
+			const { text, handover } = await talk(scout, next);
+			const parts = (handover ?? []).filter(({ tool }) => tool === HAND_OVER).map(({ data }) => (data as { text: string }).text);
+			if (parts.length > 0) {
+				task.briefs = (task.briefs ?? 0) + 1;
+				deps.saveBrief(task, task.briefs, parts.join("\n\n"));
+				return parts.join("\n\n");
+			}
+			if (tries >= LIMITS.reply) finish("failed", `The ${nameOf(scout)} did not hand anything over. Its last reply:${quote(text)}`);
+			next = `Nothing has reached the reasoner: only \`${HAND_OVER}\` does. Call it with the whole text.`;
+		}
+	};
+
+	// A prompt to somebody who may ask a scout first. The questions and then the answers are saved in the
+	// task, so a restart in between neither asks again nor sends the long first prompt a second time.
+	const converse = async (agent: AgentSpec, prompt: string): Promise<string> => {
+		let next = prompt;
+		for (;;) {
+			if (!task.asked) {
+				const { text, handover } = await talk(agent, next);
+				const questions = (handover ?? []).filter(({ tool }) => tool === ASK_SCOUT).flatMap(({ data }) => (data as { questions: string[] }).questions);
+				if (questions.length === 0) return text;
+				task.asks = (task.asks ?? 0) + 1;
+				if (!agent.asks || task.asks > LIMITS.asks) {
+					if (task.asks > LIMITS.asks + LIMITS.reply) finish("failed", `The ${nameOf(agent)} only asks and never decides. Its last questions:${quote(questions.join("\n"))}`);
+					next = `Nobody answers: you have asked ${LIMITS.asks} times in this step. Decide with what you have. If you cannot, reply with \`VERDICT: ask\` and say what is missing.`;
+					continue;
+				}
+				task.asked = questions;
+				deps.save(task);
+			}
+			const answers = await handedOver(agent.asks as AgentSpec, questionPrompt(task, deps, agent.asks as AgentSpec, task.asked));
+			next = `Your scout answers:\n\n${answers}`;
+			Object.assign(task, { asked: undefined, note: next });
+			deps.save(task);
+		}
 	};
 
 	const reason = async (agent: AgentSpec, prompt: string, allowed: readonly Verdict[]): Promise<Reply> => {
@@ -61,7 +108,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 		// orchestrator then comes with the full prompt, because its note was only for the old step.
 		let next = task.unread && !prompt.includes(task.unread) ? `${prompt}\n\n${task.unread}` : prompt;
 		for (let tries = 0; ; tries++) {
-			const text = await talk(agent, next);
+			const text = await converse(agent, next);
 			task.unread = undefined;
 			try {
 				const reply = parseReply(text, allowed);
@@ -109,7 +156,8 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 
 	const judge = async (agent: AgentSpec, input: { diff?: string; notes?: string }) => {
 		if (task.accepted) return { is: task.pending, spec: task.spec };
-		const prompt = judgePrompt(task, input.diff ?? "", input.notes);
+		const diff = agent.asks ? await deps.diff(task, { whole: true }) : input.diff;
+		const prompt = judgePrompt(task, diff ?? "", input.notes);
 		const reply = await reason(agent, task.note ?? prompt, task.pending ? SPECS : VERDICTS);
 		const why = reply.sections.get("why") ?? "";
 		if (reply.verdict === "ask") pause("question", task.pending ? "spec" : "judge", reply.sections.get("question") ?? "");
@@ -147,7 +195,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 	const work = async (agent: AgentSpec): Promise<string | undefined> => {
 		for (;;) {
 			if (task.step !== "check") {
-				const build = parseBuild(await talk(agent, buildPrompt(task, deps)));
+				const build = parseBuild((await talk(agent, buildPrompt(task, deps))).text);
 				task.report = build.report;
 				if (build.status === "mismatch") return `The implementer stopped, because the code does not match your spec:${quote(build.report)}`;
 				if (!task.committed && !(await deps.changed(task))) return `The implementer changed nothing. Its report:${quote(build.report)}`;
@@ -206,12 +254,15 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 
 	return async ({ name, input, agent }, at) => {
 		const fresh = task.at !== at;
-		if (fresh) Object.assign(task, { at, note: undefined, pending: undefined, accepted: undefined });
+		if (fresh) Object.assign(task, { at, note: undefined, pending: undefined, accepted: undefined, asked: undefined, asks: 0 });
 		const who = agent as AgentSpec;
 		switch (name.slice(name.lastIndexOf(".") + 1)) {
+			case "brief":
+				if (fresh) go("brief");
+				return { text: await handedOver(who, briefPrompt(task, deps)) };
 			case "spec":
 				if (fresh) go("spec");
-				return askSpec(who, specPrompt(task, deps));
+				return askSpec(who, specPrompt(task, deps, (input as { brief?: { text?: string } } | undefined)?.brief?.text));
 			case "respec":
 				return respec(who, String(input), fresh);
 			case "build":
@@ -230,7 +281,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 				return judge(who, (input ?? {}) as { diff?: string; notes?: string });
 			case "ask":
 				if (fresh) go(nameOf(who));
-				return { text: await talk(who, String(input)) };
+				return { text: await converse(who, task.note ?? String(input)) };
 			case "land":
 				if (fresh) go("land");
 				return land(input as Parameters<typeof land>[0]);
@@ -240,6 +291,28 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 				throw new Error(`there is no step "${name}"`);
 		}
 	};
+}
+
+const about = (task: Task, deps: FlowDeps) =>
+	[`# Goal\n\n${task.goal}`, task.context ? `# Context\n\n${task.context}` : undefined, `# Where\n\nWorktree: ${task.worktree}\n\n${deps.commands(task)}`].filter(Boolean).join("\n\n");
+
+const briefPrompt = (task: Task, deps: FlowDeps) =>
+	`Write the brief for a spec, and hand it over with \`${HAND_OVER}\`. The reasoner gets the text below as well, so do not repeat it.\n\n${about(task, deps)}`;
+
+// A scout that has not written the brief, for example in a flow without one, knows nothing of the task.
+// Later it has to know that the worktree has changed since it read it.
+function questionPrompt(task: Task, deps: FlowDeps, scout: AgentSpec, questions: string[]): string {
+	const known = task.costs?.[nameOf(scout)] !== undefined;
+	const logs = task.results.filter((result) => result.log).map((result) => `- ${result.step}: ${result.log}`);
+	const state = task.committed ? `The worktree ${task.worktree} now has the change that the reasoner judges, committed on its branch.${logs.length > 0 ? ` Complete output of what ran on it:\n${logs.join("\n")}` : ""}` : undefined;
+	return [
+		known ? undefined : `You are the scout of this task.\n\n${about(task, deps)}${task.spec ? `\n\n# The spec\n\n${task.spec.text}` : ""}`,
+		state,
+		`The reasoner asks:\n\n${questions.map((question, i) => `${i + 1}. ${question}`).join("\n")}`,
+		`Hand the answers over with \`${HAND_OVER}\`.`,
+	]
+		.filter(Boolean)
+		.join("\n\n");
 }
 
 export interface FlowInit {

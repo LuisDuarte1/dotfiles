@@ -59,6 +59,9 @@ export interface Task {
 	verified?: { commit: string; failed: string[] };
 	approved?: string;
 	unread?: string;
+	asked?: string[];
+	briefs?: number;
+	asks?: number;
 	runs?: number;
 	costs?: Record<string, number>;
 }
@@ -68,6 +71,7 @@ export interface AgentResult {
 	text: string;
 	steers?: string[];
 	cost?: number;
+	handover?: { tool: string; data: unknown }[];
 }
 
 export interface Deps {
@@ -76,7 +80,7 @@ export interface Deps {
 	prepare(task: Task): Promise<{ code: number; output: string; results: StepResult[]; commit?: string }>;
 	push(task: Task): Promise<StepResult & { commit?: string; commits?: string[] }>;
 	changed(task: Task): Promise<boolean>;
-	diff(task: Task): Promise<string>;
+	diff(task: Task, options?: { whole?: boolean }): Promise<string>;
 	saveSpec(task: Task, number: number, text: string): string;
 	save(task: Task): void;
 	checkCommand(task: Task): string;
@@ -111,13 +115,15 @@ export const quote = (text: string) => `\n\n${text.trim()}\n`;
 
 type Texts = Pick<Deps, "commands" | "checkCommand" | "rules">;
 
-export function specPrompt(task: Task, deps: Texts): string {
+export function specPrompt(task: Task, deps: Texts, brief?: string): string {
 	if (task.note) return task.note;
+	const reading = brief ? "Your scout has read the code there." : "Read the code there too, by absolute path: your own working directory may be another checkout.";
 	return [
 		"Write the spec for this task. Reply with `VERDICT: spec`, or `ask` or `stop`.",
 		`# Goal\n\n${task.goal}`,
 		task.context ? `# Context\n\n${task.context}` : undefined,
-		`# Where\n\nWorktree: ${task.worktree}\nThe change is made there. Read the code there too, by absolute path: your own working directory may be another checkout.\n\n${deps.commands(task)}`,
+		`# Where\n\nWorktree: ${task.worktree}\nThe change is made there. ${reading}\n\n${deps.commands(task)}`,
+		brief ? `# The brief of your scout\n\nPaths are relative to the worktree. A program copied every code block.\n\n${brief}` : undefined,
 	]
 		.filter(Boolean)
 		.join("\n\n");

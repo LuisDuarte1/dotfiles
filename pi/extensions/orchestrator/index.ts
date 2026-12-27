@@ -15,6 +15,8 @@ import {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { discoverAgents } from "../subagent/agents.ts";
+import { ASK_SCOUT } from "./brief.ts";
+import { registerHandovers } from "./child.ts";
 import { configPath, describeConfig, readConfig, type RepoConfig, setupText } from "./config.ts";
 import { filesText, readRules } from "./files.ts";
 import { type AgentSpec, findFlow, flowDirs, type JournalEntry, rehearse } from "./flow.ts";
@@ -113,9 +115,14 @@ async function examine(ctx: ExtensionContext, name: string, code: string, args: 
 	});
 	const files = discoverAgents(ctx.cwd);
 	for (const agent of agents) {
-		if (!files.some((file) => file.name === agent.role)) throw refuse(`There is no agent "${agent.role}". Known: ${files.map((file) => file.name).join(", ")}.`);
+		const file = files.find((known) => known.name === agent.role);
+		if (!file) throw refuse(`There is no agent "${agent.role}". Known: ${files.map((file) => file.name).join(", ")}.`);
 		const [provider, ...model] = (agent.model ?? "").split("/");
 		if (agent.model && !ctx.modelRegistry.find(provider, model.join("/"))) throw refuse(`Unknown model "${agent.model}" for ${nameOf(agent)}; use an exact provider/model-id.`);
+		const tools = agent.tools ?? (agent.asks ? [ASK_SCOUT] : file.tools);
+		const asking = tools?.includes(ASK_SCOUT) ?? false;
+		if (asking && !agent.asks) throw refuse(`${nameOf(agent)} can only ask, but has nobody to ask: give it \`asks: scout\`, or reading tools with \`tools: ${JSON.stringify(READING)}\`.`);
+		if (agent.asks && !asking) throw refuse(`${nameOf(agent)} has a scout, but its \`tools\` leave out "${ASK_SCOUT}".`);
 		if (agentName(task, agent).length > THREAD_NAME_MAX) throw refuse(`"${agentName(task, agent)}" is too long for the name of a subagent; use a shorter task name.`);
 	}
 	return { steps, agents };
@@ -131,7 +138,7 @@ const forLoop = (deps: FlowDeps): Deps => ({
 const textOf = (result: AgentToolResult<unknown>) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 
 export default function orchestrator(pi: ExtensionAPI) {
-	if (process.env.PI_SUBAGENT_CHILD === "1") return;
+	if (process.env.PI_SUBAGENT_CHILD === "1") return registerHandovers(pi);
 	const state = sharedState();
 
 	const refreshStatus = () => {
@@ -162,14 +169,14 @@ export default function orchestrator(pi: ExtensionAPI) {
 			const fork = agent.from && task.costs?.[nameOf(agent)] === undefined ? { fork: agent.from } : {};
 			let done = await call({ ...options, ...fork });
 			if (done.isError && done.text.includes("already exists; omit `fork`")) done = await call(options);
-			const details = done.result.details as { status?: string; cost?: number; steers?: string[]; model?: string } | undefined;
+			const details = done.result.details as { status?: string; cost?: number; steers?: string[]; model?: string; handover?: AgentResult["handover"] } | undefined;
 			const usage = done.result.usage;
 			if (usage) {
 				const [provider, ...model] = (details?.model ?? "unknown/unknown").split("/");
 				state.pi?.appendUsage({ kind: "subagent", provider, model: model.join("/"), usage, note: `@${name}` });
 			}
 			const status = done.isError ? "error" : (details?.status ?? "error");
-			return { status, text: status === "done" ? answerOf(done.text) : done.text, cost: details?.cost, steers: details?.steers };
+			return { status, text: status === "done" ? answerOf(done.text) : done.text, cost: details?.cost, steers: details?.steers, handover: details?.handover };
 		} finally {
 			live.agent = undefined;
 		}
@@ -207,7 +214,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 			name: "delegate",
 			label: "Delegate",
 			description: [
-				"Run one change from goal to push in the background: a reasoner writes a spec, an implementer builds it, scripts check, commit, rebase, test and measure it, and the reasoner judges the result and lands, revises or drops it.",
+				"Run one change from goal to push in the background: a reasoner writes a spec, with a scout that reads for it if the flow has one, an implementer builds it, scripts check, commit, rebase, test and measure it, and the reasoner judges the result and lands, revises or drops it.",
 				"The call returns at once. One message arrives when the task has ended, or earlier when its spec needs your review or the reasoner has a question.",
 				"The steps are a flow, a short script: `flow` picks another one, `args` sets what it takes, such as other models.",
 				"Start a task with `name`, `goal` and `worktree`. Continue one that waits, failed or was stopped with `name` and, when needed, `answer` or `accept`.",
@@ -222,7 +229,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 				base: Type.Optional(Type.String({ description: "Branch to land on, when it is not the repo config's." })),
 				flow: Type.Optional(Type.String({ description: "Name of the flow, when it is not the default. For a task that exists: replaces its flow, and the steps before the first difference stay done." })),
 				args: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: 'What the flow reads from `args`, for example { "implementer": "provider/model-id" }.' })),
-				from: Type.Optional(Type.String({ description: 'Name of a finished subagent with agent "reasoner" that has read the area; the task\'s reasoner starts as its copy.' })),
+				from: Type.Optional(Type.String({ description: 'Name of a finished subagent that has read the area; the role that reads in the flow starts as its copy, so it must be a "scout" for `default` and a "reasoner" for `direct`.' })),
 				answer: Type.Optional(Type.String({ description: "For a task that waits: the answer to the reasoner's question, or what to change in the spec." })),
 				accept: Type.Optional(Type.Boolean({ description: "For a spec that waits for your review: build it as it is." })),
 				stop: Type.Optional(Type.Boolean({ description: "Stop a running task. It can be continued later." })),

@@ -19,11 +19,11 @@ before(() => {
 	};
 	link(path.join(here, ".."), "extensions/orchestrator");
 	link(path.join(here, "fake-provider.ts"), "extensions/fake-provider.ts");
-	for (const role of ["reasoner", "implementer"]) link(path.join(root, "pi", "agents", `${role}.md`), `agents/${role}.md`);
+	for (const role of ["reasoner", "implementer", "scout"]) link(path.join(root, "pi", "agents", `${role}.md`), `agents/${role}.md`);
 	const settings = JSON.parse(fs.readFileSync(path.join(sandbox.agentDir, "settings.json"), "utf-8"));
 	settings.compaction = { enabled: true, keepRecentTokens: 1 };
 	fs.writeFileSync(path.join(sandbox.agentDir, "settings.json"), JSON.stringify(settings));
-	fs.writeFileSync(path.join(sandbox.agentDir, "subagent.json"), JSON.stringify({ agentModels: { reasoner: "fake/reasoner", implementer: "fake/implementer" } }));
+	fs.writeFileSync(path.join(sandbox.agentDir, "subagent.json"), JSON.stringify({ agentModels: { reasoner: "fake/reasoner", implementer: "fake/implementer", scout: "fake/scout" } }));
 	Object.assign(sandbox.env, {
 		XDG_CACHE_HOME: path.join(sandbox.agentDir, "cache"),
 		GIT_CONFIG_GLOBAL: "/dev/null",
@@ -236,6 +236,45 @@ const flowsDir = async (session: RpcSession) => {
 	fs.mkdirSync(dir, { recursive: true });
 	return dir;
 };
+test("with the default flow the reasoner decides from a brief and from answers, and has no other tool", async () => {
+	const { main, worktree, landed } = makeRepo("briefs");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const root = path.dirname(await flowsDir(session));
+		assert.match(await say(session, delegate({ name: "brief", goal: "CURIOUS", worktree: worktree("brief"), flow: "default" })), /\(scout\.brief > reasoner\.spec > implementer\.build > verify > reasoner\.judge > land\)/);
+		const { text, details } = await taskMessage(session, 0);
+		assert.equal(details.status, "landed", text);
+		assert.match(text, /2 app\.txt after the change[^]*flow `default`, 1 spec, \$0\.\d+ \([^)]*scout \$0\.0/);
+		assert.match(fs.readFileSync(path.join(root, "brief", "spec-1.md"), "utf-8"), /1 start in the brief, 1 app\.txt before the change/);
+		assert.match(fs.readFileSync(path.join(root, "brief", "brief-1.md"), "utf-8"), /^The app\.\n``` app\.txt:1-1\n1 start\n```\n$/);
+		assert.notEqual(landed("brief"), "");
+		const runs = session.events.filter((e) => e.type === "entry_appended" && e.entry?.customType === "subagent-run").map((e) => e.entry.data.details);
+		const reasoner = runs.filter((run) => run.agent === "reasoner");
+		assert.deepEqual(reasoner.map((run) => run.thread.tools), [["ask_scout"], ["ask_scout"], ["ask_scout"], ["ask_scout"]]);
+		assert.equal(new Set(reasoner.map((run) => run.sessionFile)).size, 1, "the session that wrote the spec also judges");
+		const first = JSON.parse(fs.readFileSync(reasoner[0].sessionFile, "utf-8").split("\n").find((line) => line.includes("toolsAdded")) ?? "{}");
+		assert.deepEqual(first.message.toolsAdded.map((tool: { name: string }) => tool.name), ["ask_scout"]);
+	} finally {
+		await session.close();
+	}
+});
+
+test("a scout that has read an area can be the start of a task", async () => {
+	const { main, worktree } = makeRepo("areas");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		assert.match(await say(session, `subagent:${JSON.stringify({ name: "area", agent: "scout", task: "look at the app" })}`), /read: look at the app/);
+		await say(session, delegate({ name: "from", goal: "REVIEW", worktree: worktree("from"), flow: "default", from: "area" }));
+		assert.match((await taskMessage(session, 0)).text, /waits for your review/);
+		const runs = session.events.filter((e) => e.type === "entry_appended" && e.entry?.customType === "subagent-run").map((e) => e.entry.data.details);
+		assert.match(fs.readFileSync(runs.find((run) => run.agent === "scout").sessionFile, "utf-8"), /look at the app/);
+	} finally {
+		await session.close();
+	}
+});
+
 const SECOND = 'const { text } = await agent("reasoner", { as: "second", model: args.second }).ask(`look at ${task.name}`);';
 
 test("an orchestrator can write its own flow, and a wrong one is refused before anything runs", async () => {
@@ -252,11 +291,15 @@ await land(await reasoner.judge({ ...work, notes: text }));`;
 		fs.writeFileSync(path.join(dir, "quick.js"), flow);
 		fs.writeFileSync(path.join(dir, "typo.js"), flow.replace("implementer.build", "implementer.biuld"));
 		fs.writeFileSync(path.join(dir, "nobody.js"), 'await agent("nobody").ask("hello");');
+		fs.writeFileSync(path.join(dir, "deaf.js"), 'await agent("reasoner", { asks: agent("scout"), tools: ["read"] }).spec();');
+		fs.writeFileSync(path.join(dir, "lost.js"), 'await agent("reasoner", { tools: ["ask_scout"] }).spec();');
 		const start = (args: Record<string, unknown>) => say(session, delegate({ name: "own", goal: "make it fast", worktree: path.join(path.dirname(main), "own"), ...args }));
 		worktree("own");
 		assert.match(await start({ flow: "typo" }), /Flow "typo" was not started\. The flow broke at line 2: implementer\.biuld is not a function/);
 		assert.match(await start({ flow: "missing" }), /There is no flow "missing"[^]*Known: [^]*quick[^]*direct/);
 		assert.match(await start({ flow: "nobody" }), /There is no agent "nobody"\. Known: [^]*reasoner/);
+		assert.match(await start({ flow: "deaf" }), /reasoner has a scout, but its `tools` leave out "ask_scout"/);
+		assert.match(await start({ flow: "lost" }), /reasoner can only ask, but has nobody to ask: give it `asks: scout`/);
 		assert.match(await start({ flow: "quick", args: { second: "fake/none" } }), /Unknown model "fake\/none" for second/);
 		assert.match(await start({ flow: "quick", args: { secnd: "fake/reasoner" } }), /does not use these args: secnd/);
 		assert.match(await say(session, "script:return (await tools.tasks({})).tasks.length;"), /saw: [^]*0/);

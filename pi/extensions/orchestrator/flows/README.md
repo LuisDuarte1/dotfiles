@@ -1,7 +1,11 @@
 # Flows
 
-A flow is the script that takes a task from goal to push: who does what, in which order. `delegate` runs one;
-`direct.js` is the one to start from. It is the body of an async function, so `await` works and nothing is imported.
+A flow is the script that takes a task from goal to push: who does what, in which order. It is the body of an async
+function, so `await` works and nothing is imported. Two ship, and either is a good start for your own:
+
+- `default.js`: a scout reads the code and briefs the reasoner, who can only ask. For an expensive reasoner.
+- `direct.js`: the reasoner reads the code itself. For a cheap one, or a small change. A task runs this one unless `flow` or
+  the repo's config says otherwise.
 
 ## Where they live
 
@@ -26,12 +30,14 @@ first difference stay done, all later ones run again. A new model or tool list c
 |---|---|
 | `model` | `provider/model-id`, instead of the role's own |
 | `tools` | The only tools it gets, instead of those in its file. It cannot call any other |
+| `asks` | An agent that answers its questions. It then has the tool `ask_scout`, and no other one unless `tools` says so |
 | `as` | Another name, when one role is used twice |
 | `from` | Name of a finished subagent of the same role to start from as a copy; `task.from` is what `delegate` got |
 
 | Step | Does | Returns |
 |---|---|---|
-| `reasoner.spec()` | Asks for a spec. Waits for you on a question or a review | the spec |
+| `scout.brief()` | Reads the code and hands over a brief, in which code has put every quote | `{ text }` |
+| `reasoner.spec({ brief })` | Asks for a spec, from a brief if there is one. Waits for you on a question or a review | the spec |
 | `reasoner.respec(problem)` | Asks for a corrected spec, at most 3 times before it waits for you | the spec |
 | `implementer.build(spec)` | Edits until the check passes, at most 3 repairs. A spec of your own is `{ text, commit }` | `{ problem }` if it did not work out |
 | `verify({ repair, measure })` | Commits, rebases, checks, tests, measures. `repair` is the agent that solves conflicts; `measure: false` skips the measurement | `{ results, passed, diff }` or `{ problem }` |
@@ -54,6 +60,8 @@ const verdict = await reasoner.judge({ ...work, notes: text });
 - There is no clock, no randomness, no network and no file system, because a flow runs again from the top after a restart and
   must take the same way. Finished steps then return what they returned before.
 - Steps run one after the other, also when they are started together.
+- An agent with `asks` may ask 6 times per step. The answers come from the same scout session every time, so it can still be
+  asked while the reasoner judges, and it may run a test or a measurement when asked for one.
 - `delegate` rehearses a flow with made-up results before it starts, once straight to landing and once with a revision. It
   refuses one that breaks there, or that names an unknown agent, model or argument. Other branches are not tried.
 - What a flow cannot change: `land` pushes only a commit that `verify` has checked and tested, and one that failed only if a
