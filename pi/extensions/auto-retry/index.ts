@@ -357,7 +357,7 @@ export default function (pi: ExtensionAPI) {
       : errorMessage;
     const waitedMs = state.limit?.waitedMs ?? 0;
     state.limit =
-      !timedOutDeadline && isLimitError(errorMessage)
+      !timedOutDeadline && !isAuthError(errorMessage) && isLimitError(errorMessage)
         ? { resetAt: resetAtFromText(errorMessage, Date.now()) ?? eventResetAt, waitedMs }
         : undefined;
     state.pending = true;
