@@ -66,7 +66,7 @@ export async function repoId(cwd: string): Promise<string | undefined> {
 // would end up inside the last section of a spec.
 export function answerOf(text: string): string {
 	return text
-		.replace(/\n\n\[(?:subagent "[^"\n]*"|remote) · [^\]\n]*\](?=\s*(?:\n\[|$))[^]*$/, "")
+		.replace(/\n\n\[(?:subagent "[^"\n]*"|[\w-]+) · [^\]\n]*\](?=\s*(?:\n\[|$))[^]*$/, "")
 		.replace(/\n\n---\n(?:You steered this subagent|The user sent this subagent extra instructions) while it ran:\n[^]*$/, "")
 		.trim();
 }
@@ -111,6 +111,35 @@ export function agentName(task: Task, agent: AgentSpec): string {
 	const name = nameOf(agent);
 	if (name === "reasoner") return task.name;
 	return `${task.name}-${name === "implementer" ? "impl" : name}`;
+}
+
+const EDIT_TOOLS = new Set(["edit", "write"]);
+
+// Omitting `tools` leaves pi's defaults active, which include edit and write; an explicit tool
+// list only permits edits when it names at least one of them.
+export function mayEdit(tools: string[] | undefined): boolean {
+	return tools === undefined || tools.some((tool) => EDIT_TOOLS.has(tool));
+}
+
+// Only files this task wrote outside its worktree and named in this prompt are handed to a
+// transport, so unrelated or private host paths mentioned in text are never mirrored.
+export function mentionedFiles(task: Task, dir: string, prompt: string): string[] {
+	const candidates = new Set<string>();
+	for (const result of task.results) if (result.log) candidates.add(result.log);
+	if (task.spec?.file) candidates.add(task.spec.file);
+	candidates.add(path.join(dir, "change.diff"));
+	const worktree = path.resolve(task.worktree);
+	return [...candidates].filter((file) => {
+		if (!prompt.includes(file)) return false;
+		const resolved = path.resolve(file);
+		const rel = path.relative(worktree, resolved);
+		if (!rel.startsWith("..") && !path.isAbsolute(rel)) return false;
+		try {
+			return fs.statSync(resolved).isFile();
+		} catch {
+			return false;
+		}
+	});
 }
 
 export function createDeps({ live, dir, config, callAgent, rules, save }: DepsInit): FlowDeps {

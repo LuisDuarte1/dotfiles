@@ -15,15 +15,16 @@ import {
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { discoverAgents } from "../subagent/agents.ts";
+import { collectTransports, type SubagentTransport } from "../subagent/transport.ts";
 import { ASK_SCOUT } from "./brief.ts";
 import { registerHandovers } from "./child.ts";
 import { configPath, describeConfig, readConfig, type RepoConfig, setupText } from "./config.ts";
 import { filesText, readRules } from "./files.ts";
-import { type AgentSpec, findFlow, flowDirs, type JournalEntry, rehearse } from "./flow.ts";
+import { AGENT_OPTIONS, type AgentSpec, findFlow, flowDirs, type JournalEntry, rehearse } from "./flow.ts";
 import { Inbox, type Message } from "./inbox.ts";
 import { type AgentResult, type Deps, newTask, reportText, resume, run, type Task } from "./loop.ts";
 import { COMPACT_INSTRUCTIONS, compactLimit, GOAL_ENTRY, goalOf, goalText, MODE_ENTRY, modeOf } from "./mode.ts";
-import { agentName, answerOf, createDeps, describeLive, describeTask, type Live, repoId } from "./runtime.ts";
+import { agentName, answerOf, createDeps, describeLive, describeTask, type Live, mayEdit, mentionedFiles, repoId } from "./runtime.ts";
 import { continueTask, type FlowDeps, nameOf, runTask } from "./steps.ts";
 import { formatLimitNotice, limitMinutes, type LookSnapshot, type PromptKind, validateMinutes, watchPrompt } from "./time.ts";
 
@@ -51,6 +52,7 @@ interface State {
 	inbox: Inbox;
 	pi?: ExtensionAPI;
 	ctx?: ExtensionContext;
+	transports?: SubagentTransport[];
 }
 
 function sharedState(): State {
@@ -63,6 +65,7 @@ function sharedState(): State {
 		compacting: false,
 		closing: false,
 		live: new Map(),
+		transports: [],
 		inbox: new Inbox({
 			send: (message, options) => state.pi?.sendMessage(message as Parameters<ExtensionAPI["sendMessage"]>[0], options),
 			idle: () => state.ctx?.isIdle() === true,
@@ -109,13 +112,28 @@ function loadJournal(root: string, name: string): JournalEntry[] {
 
 // Everything that can be wrong with a flow and is known before it starts is said here, because later
 // it would only show after a spec has been paid for.
-async function examine(ctx: ExtensionContext, name: string, code: string, args: Record<string, unknown>, task: Task): Promise<{ steps: string[]; agents: AgentSpec[] }> {
+async function examine(
+	ctx: ExtensionContext,
+	name: string,
+	code: string,
+	args: Record<string, unknown>,
+	task: Task,
+	transports: SubagentTransport[],
+): Promise<{ steps: string[]; agents: AgentSpec[] }> {
 	const refuse = (why: string) => new Error(`Flow "${name}" was not started. ${why}`);
 	const { steps, agents } = await rehearse(code, args, { name: task.name, goal: task.goal, context: task.context, worktree: task.worktree, from: task.from }).catch((error) => {
 		throw refuse((error as Error).message);
 	});
 	const files = discoverAgents(ctx.cwd);
+	const known: string[] = [...AGENT_OPTIONS, ...transports.map((t) => t.param)];
 	for (const agent of agents) {
+		const unknown = Object.keys(agent).filter((key) => key !== "role" && !known.includes(key));
+		if (unknown.length > 0) throw refuse(`Unknown option${unknown.length === 1 ? "" : "s"} for ${nameOf(agent)}: ${unknown.join(", ")}. Known: ${known.join(", ")}.`);
+		const chosen = transports.filter((t) => agent[t.param] !== undefined);
+		if (chosen.length > 1) throw refuse(`${nameOf(agent)} cannot use more than one transport (${chosen.map((t) => t.param).join(", ")}).`);
+		const transport = chosen[0];
+		if (transport && !transport.resolve) throw refuse(`${nameOf(agent)} cannot use \`${transport.param}\`: that transport cannot continue named subagents.`);
+		if (transport && agent.from) throw refuse(`${nameOf(agent)} cannot use \`from\` with \`${transport.param}\`: \`fork\` works only between local subagents.`);
 		const file = files.find((known) => known.name === agent.role);
 		if (!file) throw refuse(`There is no agent "${agent.role}". Known: ${files.map((file) => file.name).join(", ")}.`);
 		const [provider, ...model] = (agent.model ?? "").split("/");
@@ -159,12 +177,12 @@ export default function orchestrator(pi: ExtensionAPI) {
 
 	// Every agent call goes through the subagent tool, so it shows up in /subagents and in `agent`,
 	// and can be steered or stopped there like any other.
-	const callAgent = async (ctx: ExtensionToolContext, live: Live, agent: AgentSpec, prompt: string, kind?: PromptKind): Promise<AgentResult> => {
+	const callAgent = async (ctx: ExtensionToolContext, live: Live, dir: string, agent: AgentSpec, prompt: string, kind?: PromptKind): Promise<AgentResult> => {
 		const { task, controller } = live;
 		const name = agentName(task, agent);
 		live.agent = name;
 		const call = async (extra: Record<string, unknown>) => {
-			const { result, isError } = await ctx.executeTool("subagent", { name, task: prompt, ...extra }, { signal: controller.signal });
+			const { result, isError } = await ctx.executeTool("subagent", { name, task: prompt, cwd: task.worktree, ...extra }, { signal: controller.signal });
 			return { result, text: textOf(result), isError };
 		};
 		let finished = false;
@@ -194,7 +212,31 @@ export default function orchestrator(pi: ExtensionAPI) {
 				})
 			: undefined;
 		try {
-			const options = { agent: agent.role, ...(agent.model ? { model: agent.model } : {}), ...(agent.tools ? { tools: agent.tools } : {}) };
+			const transports = state.transports ?? [];
+			const known: string[] = [...AGENT_OPTIONS, ...transports.map((item) => item.param)];
+			const unknown = Object.keys(agent).filter((key) => key !== "role" && !known.includes(key));
+			if (unknown.length > 0) {
+				return { status: "error", text: `Unknown option${unknown.length === 1 ? "" : "s"} for ${nameOf(agent)}: ${unknown.join(", ")}. Known: ${known.join(", ")}.` };
+			}
+			const transport = transports.find((item) => agent[item.param] !== undefined);
+			let via: Record<string, unknown> = {};
+			if (transport) {
+				const roleTools = agent.tools ?? discoverAgents(ctx.cwd).find((known) => known.name === agent.role)?.tools;
+				const edits = mayEdit(roleTools);
+				const files = mentionedFiles(task, dir, prompt);
+				try {
+					const value = transport.forTask ? transport.forTask(agent[transport.param], { worktree: task.worktree, files, edits }) : agent[transport.param];
+					via = { [transport.param]: value };
+				} catch (error) {
+					return { status: "error", text: error instanceof Error ? error.message : String(error) };
+				}
+			}
+			const options = {
+				agent: agent.role,
+				...(agent.model ? { model: agent.model } : {}),
+				...(agent.tools ? { tools: agent.tools } : {}),
+				...via,
+			};
 			const fork = agent.from && task.costs?.[nameOf(agent)] === undefined ? { fork: agent.from } : {};
 			let done = await call({ ...options, ...fork });
 			if (done.isError && done.text.includes("already exists; omit `fork`")) done = await call(options);
@@ -221,7 +263,8 @@ export default function orchestrator(pi: ExtensionAPI) {
 		};
 		state.live.set(task.name, live);
 		save(task);
-		const deps = createDeps({ live, dir: path.join(root, task.name), config, callAgent: (agent, prompt, kind) => callAgent(ctx, live, agent, prompt, kind), rules: () => readRules(root), save });
+		const dir = path.join(root, task.name);
+		const deps = createDeps({ live, dir, config, callAgent: (agent, prompt, kind) => callAgent(ctx, live, dir, agent, prompt, kind), rules: () => readRules(root), save });
 		const flow = task.flow && {
 			code: fs.readFileSync(flowFile(root, task.name), "utf-8"),
 			args: task.flow.args,
@@ -302,7 +345,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 					const inherited = task.flow && !params.flow ? task.flow.args : wanted === (config.flow ?? DEFAULT_FLOW) ? config.args : {};
 					const flow = wanted ?? task.flow?.name ?? DEFAULT_FLOW;
 					const args = { ...inherited, ...params.args };
-					const { steps, agents } = await examine(ctx, flow, code, args, task);
+					const { steps, agents } = await examine(ctx, flow, code, args, task, state.transports ?? []);
 					Object.assign(task, { version: 2, flow: { name: flow, args, agents } });
 					plan = ` with flow "${flow}" (${steps.join(" > ")})`;
 				}
@@ -462,7 +505,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 	});
 
 	pi.on("session_start", (_event, ctx) => {
-		Object.assign(state, { pi, ctx, closing: false });
+		Object.assign(state, { pi, ctx, closing: false, transports: collectTransports(pi.events) });
 		activate(modeOf(ctx.sessionManager.getBranch()));
 		if (!state.on) return;
 		const left = loadTasks(sessionRoot(ctx)).filter((task) => task.status === "running" && !state.live.has(task.name));

@@ -36,6 +36,21 @@ test("another model for a later step does not repeat the earlier ones", async ()
 	assert.deepEqual(seen.map((call) => [call.name, call.agent]), [["b.ask", { role: "a", model: "p/y", as: "b" }]]);
 });
 
+test("changing a transport option does not repeat finished steps, and rehearsal keeps it", async () => {
+	const journal: JournalEntry[] = [];
+	await play('await agent("a", { container: { tag: "v1" } }).ask("one");', journal);
+	const seen: Call[] = [];
+	await play(
+		'await agent("a", { container: { tag: "v2" } }).ask("one"); await agent("a", { container: { tag: "v2" }, as: "b" }).ask("two");',
+		journal,
+		(call) => (seen.push(call), {}),
+	);
+	assert.deepEqual(seen.map((call) => call.name), ["b.ask"]);
+	assert.deepEqual(seen[0].agent?.container, { tag: "v2" });
+	const { agents } = await rehearse('await agent("scout", { container: { tag: "x" } }).brief();', {}, task);
+	assert.deepEqual(agents[0].container, { tag: "x" });
+});
+
 test("steps that a flow starts together run one after the other, and each gets its own result", async () => {
 	let running = 0;
 	let most = 0;

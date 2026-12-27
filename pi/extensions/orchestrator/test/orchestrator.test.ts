@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { after, before, test } from "node:test";
@@ -19,6 +19,7 @@ before(() => {
 	};
 	link(path.join(here, ".."), "extensions/orchestrator");
 	link(path.join(here, "fake-provider.ts"), "extensions/fake-provider.ts");
+	link(path.join(here, "fake-transport.ts"), "extensions/fake-transport.ts");
 	link(path.join(root, "pi", "extensions", "bash-timeout.ts"), "extensions/bash-timeout.ts");
 	for (const role of ["reasoner", "implementer", "scout"]) link(path.join(root, "pi", "agents", `${role}.md`), `agents/${role}.md`);
 	const settings = JSON.parse(fs.readFileSync(path.join(sandbox.agentDir, "settings.json"), "utf-8"));
@@ -567,3 +568,278 @@ test("without the mode nothing changes: each result has its turn, and nothing co
 		await session.close();
 	}
 });
+
+test("rehearsal refuses unknown options, multiple transports, unresumable transports, and from with a transport", async () => {
+	const { main, worktree } = makeRepo("rehearsal");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const dir = await flowsDir(session);
+		fs.writeFileSync(path.join(dir, "unknown.js"), 'await agent("reasoner", { bogus: {} }).spec();');
+		fs.writeFileSync(path.join(dir, "many.js"), 'await agent("reasoner", { container: {}, bare: {} }).spec();');
+		fs.writeFileSync(path.join(dir, "stuck.js"), 'await agent("reasoner", { unresumable: {} }).spec();');
+		fs.writeFileSync(path.join(dir, "forked.js"), 'await agent("reasoner", { container: {}, from: "x" }).spec();');
+		const wt = worktree("bad");
+		const start = (flow: string) => say(session, delegate({ name: "bad", goal: "x", worktree: wt, flow }));
+		assert.match(await start("unknown"), /Unknown option for reasoner: bogus\. Known: as, model, tools, asks, from, minutes, container, bare, unresumable\./);
+		assert.match(await start("many"), /reasoner cannot use more than one transport \(container, bare\)\./);
+		assert.match(await start("stuck"), /reasoner cannot use `unresumable`: that transport cannot continue named subagents\./);
+		assert.match(await start("forked"), /reasoner cannot use `from` with `container`: `fork` works only between local subagents\./);
+		assert.match(await say(session, "script:return (await tools.tasks({})).tasks.length;"), /saw: [^]*0/);
+	} finally {
+		await session.close();
+	}
+});
+
+test("a flow runs its agents through transports with forTask, standalone handovers, and edits brought back", async () => {
+	const { main, worktree, landed } = makeRepo("boxes");
+	const session = open(main);
+	const logs = path.join(sandbox.agentDir, "boxes-transport.jsonl");
+	const bareLog = path.join(sandbox.agentDir, "boxes-bare.jsonl");
+	try {
+		await command(session, "/orchestrator");
+		const dir = await flowsDir(session);
+		const root = path.dirname(dir);
+		const flow = `const scout = agent("scout", { model: args.scout, from: task.from, container: { tag: "scout", logFile: args.log } });
+const reasoner = agent("reasoner", { model: args.reasoner, asks: scout, container: { tag: "reasoner", logFile: args.log } });
+const implementer = agent("implementer", { model: args.implementer, container: { tag: "implementer", logFile: args.log } });
+const checker = agent("reasoner", { as: "check", tools: ["read"], bare: { note: "raw", logFile: args.bare } });
+
+let spec = await reasoner.spec({ brief: await scout.brief() });
+let work = await implementer.build(spec);
+for (;;) {
+	if (!work.problem) work = await verify({ repair: implementer });
+	if (work.problem) {
+		spec = await reasoner.respec(work.problem);
+	} else {
+		await checker.ask("ok");
+		const verdict = await reasoner.judge(work);
+		if (verdict.is === "stop") await stop("stopped");
+		if (verdict.is === "land") {
+			work = await land(verdict, { repair: implementer });
+			continue;
+		}
+		spec = verdict.spec;
+	}
+	work = await implementer.build(spec);
+}`;
+		fs.writeFileSync(path.join(dir, "boxed.js"), flow);
+		const wt = worktree("box");
+		await say(session, delegate({ name: "box", goal: "CURIOUS SCRATCH", worktree: wt, flow: "boxed", args: { log: logs, bare: bareLog } }));
+		const { text, details } = await taskMessage(session, 0);
+		assert.equal(details.status, "landed", text);
+		assert.match(text, /2 app\.txt after the change/);
+		assert.notEqual(landed("box"), "");
+		assert.equal(fs.existsSync(path.join(wt, "scratch.txt")), false);
+		assert.doesNotMatch(git(main, "ls-tree", "-r", "--name-only", "origin/box"), /scratch\.txt/);
+
+		const entries = fs.readFileSync(logs, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+		const scoutRuns = entries.filter((entry) => entry.tag === "scout");
+		const brief = scoutRuns[0];
+		assert.equal(brief.worktree, wt);
+		assert.equal(brief.cwd, wt);
+		assert.equal(brief.edits, false);
+		assert.deepEqual(brief.files, []);
+		const taskLogs = path.join(root, "box", "logs");
+		const testFile = path.join(taskLogs, "test.log");
+		const measureFile = path.join(taskLogs, "measure.log");
+		const asked = scoutRuns.find((entry) => entry.files?.includes(testFile) && entry.files?.includes(measureFile));
+		assert.ok(asked, JSON.stringify(scoutRuns));
+		assert.equal(asked.edits, false);
+		const reasonerJudge = entries.find((entry) => entry.tag === "reasoner" && entry.edits === false && entry.files?.includes(testFile) && entry.files?.includes(measureFile));
+		assert.ok(reasonerJudge, JSON.stringify(entries));
+		const impl = entries.filter((entry) => entry.tag === "implementer");
+		assert.ok(impl.length >= 1);
+		assert.equal(impl[0].worktree, wt);
+		assert.equal(impl[0].edits, true);
+		assert.deepEqual(impl[0].files, []);
+
+		const bare = JSON.parse(fs.readFileSync(bareLog, "utf-8").trim());
+		assert.equal(bare.note, "raw");
+		assert.equal(bare.cwd, wt);
+		assert.equal(bare.edits, undefined);
+		assert.equal(bare.worktree, undefined);
+	} finally {
+		await session.close();
+	}
+});
+
+test("a transport finish failure stops the task before check and can be continued", async () => {
+	const { main, worktree, landed } = makeRepo("syncerr");
+	const session = open(main);
+	const failFile = path.join(sandbox.agentDir, "sync-fail");
+	try {
+		await command(session, "/orchestrator");
+		const dir = await flowsDir(session);
+		const flow = `const reasoner = agent("reasoner");
+const implementer = agent("implementer", { container: { failFile: ${JSON.stringify(failFile)} } });
+const spec = await reasoner.spec();
+const work = await implementer.build(spec);
+if (work.problem) await stop(work.problem);
+const done = await verify({ repair: implementer, measure: false });
+if (done.problem) await stop(done.problem);
+await land(await reasoner.judge(done));`;
+		fs.writeFileSync(path.join(dir, "syncerr.js"), flow);
+		const wt = worktree("sync");
+		fs.writeFileSync(failFile, "fail");
+		await say(session, delegate({ name: "sync", goal: "make it fast", worktree: wt, flow: "syncerr" }));
+		const failed = await taskMessage(session, 0);
+		assert.equal(failed.details.status, "failed", failed.text);
+		assert.match(failed.text, /failed during the build step[^]*container sync failed: connection lost/);
+		const root = path.dirname(await flowsDir(session));
+		assert.equal(fs.existsSync(path.join(root, "sync", "logs", "check.log")), false);
+
+		await say(session, delegate({ name: "sync" }));
+		const done = await taskMessage(session, 1);
+		assert.equal(done.details.status, "landed", done.text);
+		assert.notEqual(landed("sync"), "");
+	} finally {
+		fs.rmSync(failFile, { force: true });
+		await session.close();
+	}
+});
+
+test("a rebase conflict is repaired by an implementer running through a transport", async () => {
+	const { main, worktree, landed } = makeRepo("conflicts");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const dir = await flowsDir(session);
+		const flow = `const reasoner = agent("reasoner", { tools: ["read", "bash", "grep", "find", "ls"] });
+const implementer = agent("implementer", { container: {} });
+let spec = await reasoner.spec();
+let work = await implementer.build(spec);
+for (;;) {
+	if (!work.problem) work = await verify({ repair: implementer });
+	if (work.problem) {
+		spec = await reasoner.respec(work.problem);
+	} else {
+		const verdict = await reasoner.judge(work);
+		if (verdict.is === "stop") await stop("stopped");
+		if (verdict.is === "land") {
+			work = await land(verdict, { repair: implementer });
+			continue;
+		}
+		spec = verdict.spec;
+	}
+	work = await implementer.build(spec);
+}`;
+		fs.writeFileSync(path.join(dir, "conflict.js"), flow);
+		const wt = worktree("conflict");
+		fs.writeFileSync(path.join(main, "app.txt"), "upstream\n");
+		git(main, "add", "-A");
+		git(main, "commit", "-q", "-m", "upstream");
+		git(main, "push", "-q", "origin", "main");
+		await say(session, delegate({ name: "conflict", goal: "CONFLICT", worktree: wt, flow: "conflict" }));
+		const { text, details } = await taskMessage(session, 0);
+		assert.equal(details.status, "landed", text);
+		assert.equal(git(main, "show", "origin/conflict:app.txt"), "upstream\nchange-resolved");
+		assert.notEqual(landed("conflict"), "");
+	} finally {
+		await session.close();
+	}
+});
+
+test("transports remain available after a /reload, and a transport that disappears fails the step instead of running locally", async () => {
+	const { main, worktree, landed } = makeRepo("reloaded");
+	const session = open(main);
+	const hideFile = path.join(sandbox.agentDir, "hide-container");
+	try {
+		await command(session, "/orchestrator");
+		const dir = await flowsDir(session);
+		const simple = `const reasoner = agent("reasoner", { tools: ["read"] });
+const implementer = agent("implementer", { container: {} });
+await implementer.build(await reasoner.spec());
+const work = await verify({ repair: implementer, measure: false });
+await land(await reasoner.judge(work));`;
+		fs.writeFileSync(path.join(dir, "boxed.js"), simple);
+		await session.send({ type: "prompt", message: "/test-reload" });
+		await session.prompt("hello");
+		await say(session, delegate({ name: "one", goal: "make it fast", worktree: worktree("one"), flow: "boxed" }));
+		const first = await taskMessage(session, 0);
+		assert.equal(first.details.status, "landed", first.text);
+		assert.notEqual(landed("one"), "");
+
+		await session.close();
+	} finally {
+		fs.rmSync(hideFile, { force: true });
+	}
+
+	const secondRepo = makeRepo("vanishing", { check: "sleep 4" });
+	const second = open(secondRepo.main);
+	const secondHide = path.join(sandbox.agentDir, "hide-container");
+	try {
+		await command(second, "/orchestrator");
+		const dir = await flowsDir(second);
+		const flow = `const reasoner = agent("reasoner", { tools: ["read"] }), implementer = agent("implementer");
+await implementer.build(await reasoner.spec());
+const work = await verify({ repair: implementer, measure: false });
+const second = agent("reasoner", { as: "second", tools: ["read"], container: {} });
+const { text } = await second.ask("look at " + task.name);
+await land(await reasoner.judge({ ...work, notes: text }));`;
+		fs.writeFileSync(path.join(dir, "vanish.js"), flow);
+		const wt = secondRepo.worktree("vanish");
+		await say(second, delegate({ name: "vanish", goal: "make it fast", worktree: wt, flow: "vanish" }));
+		let seen = "";
+		for (let i = 0; i < 100; i++) {
+			seen = await say(second, "script:return (await tools.tasks({})).tasks[0];");
+			if (/"step":\s*"check"/.test(seen)) break;
+			await new Promise((resolve) => setTimeout(resolve, 100));
+		}
+		assert.match(seen, /"step":\s*"check"/);
+		fs.writeFileSync(secondHide, "hide");
+		await second.send({ type: "prompt", message: "/test-reload" });
+		const failed = await taskMessage(second, 0);
+		assert.equal(failed.details.status, "failed", failed.text);
+		assert.match(failed.text, /failed during the second step[^]*Unknown option for second: container/);
+		fs.rmSync(secondHide, { force: true });
+		await second.send({ type: "prompt", message: "/test-reload" });
+		await second.prompt("hello");
+		await say(second, delegate({ name: "vanish" }));
+		const done = await taskMessage(second, 1);
+		assert.equal(done.details.status, "landed", done.text);
+		assert.notEqual(secondRepo.landed("vanish"), "");
+	} finally {
+		fs.rmSync(secondHide, { force: true });
+		await second.close();
+	}
+});
+
+test("child.ts and brief.ts work as a standalone extension without PI_SUBAGENT_CHILD", () => {
+	const dir = fs.mkdtempSync(path.join(sandbox.cwd, "standalone-"));
+	const agentDir = path.join(dir, "agent");
+	const wt = path.join(dir, "work");
+	const handovers = path.join(agentDir, "extensions", "handovers");
+	fs.mkdirSync(handovers, { recursive: true });
+	fs.mkdirSync(wt, { recursive: true });
+	fs.copyFileSync(path.join(here, "..", "child.ts"), path.join(handovers, "index.ts"));
+	fs.copyFileSync(path.join(here, "..", "brief.ts"), path.join(handovers, "brief.ts"));
+	fs.symlinkSync(path.join(here, "fake-provider.ts"), path.join(agentDir, "extensions", "fake-provider.ts"));
+	fs.writeFileSync(path.join(wt, "app.txt"), "hello\n");
+	const env: NodeJS.ProcessEnv = { ...sandbox.env, PI_CODING_AGENT_DIR: agentDir, PI_OFFLINE: "1" };
+	delete env.PI_SUBAGENT_CHILD;
+	delete env.PI_RELOAD_BROADCAST;
+	const run = (args: string[]) => {
+		const done = spawnSync("pi", ["--mode", "json", "--no-session", "-nc", "-ns", "-np", ...args], { cwd: wt, env, encoding: "utf-8" });
+		assert.equal(done.status, 0, done.stderr);
+		return done.stdout.split("\n").filter((line) => line.trim()).map((line) => JSON.parse(line));
+	};
+	try {
+		const hand = run(["--model", "fake/scout", "--tools", "hand_over,ask_scout", "hand EXPLICIT_WT:/no/such/host/worktree"]);
+		const handEnd = hand.find((e) => e.type === "tool_execution_end" && e.toolName === "hand_over");
+		assert.ok(handEnd, JSON.stringify(hand));
+		assert.equal(handEnd.isError, false);
+		assert.equal(handEnd.result.terminate, true);
+		assert.match(handEnd.result.details.text, /1 hello/);
+
+		const asked = run(["--model", "fake/reasoner", "--tools", "hand_over,ask_scout", "Write the spec\n# Goal\n\nCURIOUS"]);
+		const askEnd = asked.find((e) => e.type === "tool_execution_end" && e.toolName === "ask_scout");
+		assert.ok(askEnd, JSON.stringify(asked));
+		assert.equal(askEnd.isError, false);
+		assert.equal(askEnd.result.terminate, true);
+		assert.deepEqual(askEnd.result.details.questions, ["how long is it?"]);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+

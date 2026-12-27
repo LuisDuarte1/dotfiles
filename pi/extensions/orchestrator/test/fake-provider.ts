@@ -40,18 +40,20 @@ function reply(model: string, content: AssistantMessage["content"], delayMs = 0)
 function scout(users: string[], answered: string[]): AssistantMessage["content"] {
 	const last = users.at(-1) ?? "";
 	const all = users.join("\n");
-	const worktree = /[Ww]orktree:? (\S+)/.exec(all)?.[1] ?? "";
+	const explicit = /EXPLICIT_WT:(\S+)/.exec(last)?.[1];
 	if (!last.includes("hand")) return text(`read: ${last}`);
+	const wt: JsonObject = explicit ? { worktree: explicit } : {};
 	if (all.includes("BIGANSWER")) {
-		if (!last.includes("The reasoner asks")) return call("hand_over", { worktree, markdown: "The app.\n@@file big.txt\n@@file app.txt:1" });
-		if (answered.length === 0) return call("hand_over", { worktree, markdown: "Answer.\n@@file big.txt\n@@run wc -l app.txt" });
+		if (!last.includes("The reasoner asks")) return call("hand_over", { ...wt, markdown: "The app.\n@@file big.txt\n@@file app.txt:1" });
+		if (answered.length === 0) return call("hand_over", { ...wt, markdown: "Answer.\n@@file big.txt\n@@run wc -l app.txt" });
 		return call("hand_over", {
-			worktree,
+			...wt,
 			drop: [2],
 			replace: [{ line: 1, text: `refused:${/at most 25000[^]*line 2: big\.txt/.test(answered.at(-1) ?? "") ? "yes" : "no"}` }],
 		});
 	}
-	return call("hand_over", { worktree, markdown: last.includes("The reasoner asks") ? "@@run wc -l app.txt" : "The app.\n@@file app.txt:1" });
+	const answer = all.includes("SCRATCH") ? "@@run sh -c 'echo leftover > scratch.txt && wc -l app.txt'" : "@@run wc -l app.txt";
+	return call("hand_over", { ...wt, markdown: last.includes("The reasoner asks") ? answer : "The app.\n@@file app.txt:1" });
 }
 
 const spec = (goal: string, review = "no: small", verdict = "spec", commit = "app: change it") =>
@@ -80,14 +82,21 @@ function reasoner(users: string[]): AssistantMessage["content"] {
 }
 
 function implementer(users: string[], results: string[], turn: number): AssistantMessage["content"] {
-	const worktree = /worktree (\S+?)\./.exec(users.join("\n"))?.[1];
+	const all = users.join("\n");
+	const last = users.at(-1) ?? "";
 	if (users.length === 1 && users[0].includes("SLEEP4")) {
 		if (turn === 0) return call("bash", { command: "echo prep", timeout: 30 });
-		if (turn === 1) return call("bash", { command: `sleep 4; echo change-${users.length} >> ${worktree}/app.txt`, timeout: 60 });
+		if (turn === 1) return call("bash", { command: `sleep 4; echo change-${users.length} >> app.txt`, timeout: 60 });
 		return text(`STATUS: done\nChanged app.txt (${results.length}).`);
 	}
 	const slow = users.length === 1 && users[0].includes("SLOW") ? "sleep 30; " : "";
-	if (turn === 0) return call("bash", { command: `${slow}echo change-${users.length} >> ${worktree}/app.txt`, timeout: 60 });
+	if (turn === 0) {
+		if (last.includes("stopped at a conflict")) {
+			return call("bash", { command: "grep -q '^<<<<<<<' app.txt && printf 'upstream\\nchange-resolved\\n' > app.txt", timeout: 60 });
+		}
+		if (all.includes("CONFLICT")) return call("bash", { command: "printf 'change-1\\n' > app.txt", timeout: 60 });
+		return call("bash", { command: `${slow}echo change-${users.length} >> app.txt`, timeout: 60 });
+	}
 	return text(`STATUS: done\nChanged app.txt (${results.length}).`);
 }
 

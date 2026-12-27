@@ -34,6 +34,7 @@ first difference stay done, all later ones run again. A new model or tool list c
 | `as` | Another name, when one role is used twice |
 | `from` | Name of a finished subagent of the same role to start from as a copy; `task.from` is what `delegate` got |
 | `minutes` | Time limit in minutes per prompt before you are woken to look: a number for all its prompts, or an object per kind (`brief`, `answers`, `spec`, `judge`, `build`, `conflict`, `repair`, `ask`) |
+| `<transport>` | Any parameter registered on `subagent:transports` (e.g. a container); unknown options are refused in rehearsal |
 
 | Step | Does | Returns |
 |---|---|---|
@@ -55,6 +56,43 @@ A second opinion before the verdict:
 const { text } = await agent("review", { model: args.review }).ask(`Look for bugs in this change to ${task.worktree}:\n${work.diff}`);
 const verdict = await reasoner.judge({ ...work, notes: text });
 ```
+
+## Running an agent elsewhere
+
+Passing a registered transport's option to `agent()` works for every role and every flow
+(`agent("implementer", { container: {} })`, where the key is whatever the transport registers). Changing a transport
+option in a running task's flow does not repeat finished steps, just like `model` and `tools`. If a transport disappears
+after a `/reload` while a task runs, the step ends with an error naming the missing option instead of falling back to
+local, and the task can be continued.
+
+Every agent of a flow — local or elsewhere — runs with the task's worktree as its working directory (`cwd`). Before
+each run through a transport, the orchestrator calls the transport's optional `forTask(value, { worktree, files, edits })`
+with the worktree, existing files outside the worktree that the prompt mentions, and whether this agent may change
+files (`tools` includes `edit` or `write`, or `tools` is unset). Only files that the task itself wrote (logs of the last
+results, a saved `change.diff`, the spec) are passed in `files`; a file that only the goal or the context names is not
+copied by itself because it may be private — a flow that needs it elsewhere names it in the transport's own option. A
+transport without `forTask` receives the flow's value unchanged.
+
+When `edits` is true, the transport brings edits back into the local worktree at the end of the run (`RpcChannel.finish`),
+before `check` runs; if that fails, the task stops at that step with the reason and can be continued. During conflict
+repair, the local worktree is mid-rebase with conflict markers; the transport mirrors those conflicted files and brings
+the resolved edits back without disturbing the in-progress rebase. When `edits` is false (for example a scout or
+reasoner whose shell commands leave files behind), nothing comes back and the transport discards whatever the run changed
+elsewhere, at the latest before the next run, so leftover files never block later runs.
+
+`child.ts` and `brief.ts` form a standalone pi extension (default export, no `PI_SUBAGENT_CHILD` needed, depends only on
+pi and typebox) so another pi running elsewhere can load `ask_scout` and `hand_over` on its own and hand results back
+identically.
+
+**Project trust**: subagents run in RPC mode, which cannot show an interactive project-trust prompt. If a task's worktree
+has protected project resources (`.pi/settings.json`, `.pi/extensions`, `.pi/mcp.json`, `.pi/skills`, `.agents/skills`,
+etc.) and no saved decision in `~/.pi/agent/trust.json` covers the worktree or an ancestor, pi skips those resources when
+`defaultProjectTrust` is `"ask"` or `"never"` (while still loading `AGENTS.md` / `CLAUDE.md`). Save a decision for the
+worktree or an ancestor directory with `/trust` when local flow agents need project-local `.pi/` resources.
+
+**Limits**: a transport used in a flow must implement `resolve` (so named agents can continue); a named agent cannot
+switch between local and a transport without a new name; and `from` (`fork`) only works between local subagents (refused
+in rehearsal when combined with a transport).
 
 ## Rules
 

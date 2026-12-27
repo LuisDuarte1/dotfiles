@@ -4,6 +4,8 @@ import * as path from "node:path";
 import { Worker } from "node:worker_threads";
 import type { MinutesSpec } from "./time.ts";
 
+export const AGENT_OPTIONS = ["as", "model", "tools", "asks", "from", "minutes"] as const;
+
 export interface AgentSpec {
 	role: string;
 	as?: string;
@@ -12,6 +14,7 @@ export interface AgentSpec {
 	asks?: AgentSpec;
 	from?: string;
 	minutes?: MinutesSpec;
+	[option: string]: unknown;
 }
 
 export interface Call {

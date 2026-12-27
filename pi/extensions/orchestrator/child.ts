@@ -1,6 +1,7 @@
 // The tools with which the agents of a task pass work on to each other. They end the turn, and their
 // data goes to the loop. Agreeing on a text format instead lost questions: the model thought it had asked.
 
+import * as fs from "node:fs";
 import { defineTool, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { ASK_SCOUT, editDraft, expand, HAND_OVER, MAX_ANSWER_TOKENS, MAX_BRIEF_TOKENS } from "./brief.ts";
@@ -58,7 +59,7 @@ export function registerHandovers(pi: ExtensionAPI): void {
 			].join(" "),
 			promptSnippet: "Hand a brief or answers over to the reasoner, with quotes copied by a program",
 			parameters: Type.Object({
-				worktree: Type.String({ description: "Absolute path of the task's worktree." }),
+				worktree: Type.Optional(Type.String({ description: "Path of the task's worktree; defaults to the current working directory." })),
 				markdown: Type.Optional(
 					Type.String({
 						description: "The whole text, with @@file and @@run lines where code, logs, tables or numbers belong. Omit to edit your last refused draft with `drop` or `replace`.",
@@ -88,10 +89,13 @@ export function registerHandovers(pi: ExtensionAPI): void {
 					draft = editDraft(lastDraft, { drop, replace });
 				}
 				lastDraft = draft;
-				const { text, tokens, quoted } = expand(worktree, draft, limitFromBranch(ctx));
+				const root = worktree && fs.existsSync(worktree) ? worktree : ctx.cwd;
+				const { text, tokens, quoted } = expand(root, draft, limitFromBranch(ctx));
 				lastDraft = undefined;
 				return { content: [{ type: "text", text: `Handed over: about ${tokens} tokens, ${quoted}% of it quoted.` }], details: { text }, terminate: true };
 			},
 		}),
 	);
 }
+
+export default registerHandovers;
