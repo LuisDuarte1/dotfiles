@@ -5,6 +5,7 @@ import type { JournalEntry } from "./flow.ts";
 import { type AgentResult, LAND, newTask, reportText, type Role as LoopRole, type Task } from "./loop.ts";
 import { SPEC_SECTIONS } from "./reply.ts";
 import { type Continue, continueTask, type FlowDeps, LIMITS, nameOf, runTask } from "./steps.ts";
+import type { PromptKind } from "./time.ts";
 
 const DEFAULT = fs.readFileSync(new URL("./flows/default.js", import.meta.url), "utf-8");
 const DIRECT = fs.readFileSync(new URL("./flows/direct.js", import.meta.url), "utf-8");
@@ -31,7 +32,7 @@ type Answer = string | AgentResult;
 // Plays a script: each role answers with its next line, each command with its next exit status, and
 // a command without one passes. The prompts are kept, because they are the whole interface.
 function play(script: { reasoner: Answer[]; scout?: Answer[]; implementer?: Answer[]; check?: number[]; prepare?: number[]; push?: number[]; changed?: boolean[]; rules?: string[]; commits?: string[] }) {
-	const prompts: { role: string; prompt: string }[] = [];
+	const prompts: { role: string; prompt: string; kind?: PromptKind }[] = [];
 	const saves: string[] = [];
 	let now = 0;
 	const briefs: string[] = [];
@@ -42,8 +43,8 @@ function play(script: { reasoner: Answer[]; scout?: Answer[]; implementer?: Answ
 		return typeof answer === "string" ? { status: "done", text: answer, cost: 0.1 } : answer;
 	};
 	const deps: FlowDeps = {
-		agent: async (_task, agent, prompt) => {
-			prompts.push({ role: nameOf(agent) as Role, prompt });
+		agent: async (_task, agent, prompt, kind) => {
+			prompts.push({ role: nameOf(agent) as Role, prompt, kind });
 			equipped.push(agent.tools);
 			return next(nameOf(agent) as Role);
 		},
@@ -199,6 +200,7 @@ test("a conflict goes to the implementer, and the result is tested and judged ag
 	assert.match(prompts[3].prompt, /stopped at a conflict:\n\napp\.ts[^]*Do not run git/);
 	assert.deepEqual(steps(t).slice(5), ["land", "build", "check", "test", "judge", "land"]);
 });
+
 
 test("too many revisions stop the loop, and an answer starts the count again", async () => {
 	const { deps } = play({ reasoner: [spec(), ...Array.from({ length: 4 }, () => spec("revise")), LANDS], implementer: [DONE, DONE, DONE, DONE] });
@@ -383,6 +385,16 @@ test("with a scout the reasoner gets a brief, asks, and judges the whole diff in
 	assert.match(prompts[5].prompt, /\+the whole diff/);
 	assert.match(prompts[6].prompt, /now has the change that the reasoner judges[^]*- test: \/logs\/test\.log[^]*what was p50/);
 	assert.deepEqual(briefs, ["fn main() is in main.rs", "called twice", "p50 is 3 ms"]);
+});
+
+test("every prompt passes its kind for time limits", async () => {
+	const { deps, prompts } = play({ scout: [handed("brief"), handed("answer")], reasoner: [asks("who?"), spec(), LANDS, LANDS], implementer: [DONE, DONE, DONE], check: [1, 0], push: [LAND.conflict, 0] });
+	const t = await run(inFlow(DEFAULT), deps);
+	assert.equal(t.status, "landed", t.why ?? "");
+	assert.deepEqual(prompts.map((p) => p.kind), ["brief", "spec", "answers", "spec", "build", "repair", "judge", "conflict", "judge"]);
+	const ask = play({ reasoner: [], review: ["ok"] } as Parameters<typeof play>[0]);
+	await run(inFlow('const { text } = await agent("review").ask("check");\nawait stop(text);'), ask.deps);
+	assert.deepEqual(ask.prompts.map((p) => p.kind), ["ask"]);
 });
 
 test("a restart between a question and its answer asks the scout again, not the reasoner", async () => {

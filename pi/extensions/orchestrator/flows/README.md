@@ -33,6 +33,7 @@ first difference stay done, all later ones run again. A new model or tool list c
 | `asks` | An agent that answers its questions. It then has the tool `ask_scout`, and no other one unless `tools` says so |
 | `as` | Another name, when one role is used twice |
 | `from` | Name of a finished subagent of the same role to start from as a copy; `task.from` is what `delegate` got |
+| `minutes` | Time limit in minutes per prompt before you are woken to look: a number for all its prompts, or an object per kind (`brief`, `answers`, `spec`, `judge`, `build`, `conflict`, `repair`, `ask`) |
 
 | Step | Does | Returns |
 |---|---|---|
@@ -66,3 +67,4 @@ const verdict = await reasoner.judge({ ...work, notes: text });
   refuses one that breaks there, or that names an unknown agent, model or argument. Other branches are not tried.
 - What a flow cannot change: `land` pushes only a commit that `verify` has checked and tested, and one that failed only if a
   reasoner approved it; scripts make all commits, on the task's own branch; after 60 runs of its agents a task waits for you.
+- Each prompt has a time limit (defaults in minutes: `brief` 10, `answers` 6, `spec` 25, `judge` 15, `build` 30, `conflict` 10, `repair` 10, `ask` 15). When a prompt runs past its limit, you get a message with what the agent is doing and its last steps, and again after the same time if it is still running. The agent is not told and nothing is stopped; you decide whether to let it go on, steer it, stop it, or change its flow.

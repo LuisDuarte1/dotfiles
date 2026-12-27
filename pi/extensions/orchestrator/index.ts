@@ -25,6 +25,7 @@ import { type AgentResult, type Deps, newTask, reportText, resume, run, type Tas
 import { COMPACT_INSTRUCTIONS, compactLimit, GOAL_ENTRY, goalOf, goalText, MODE_ENTRY, modeOf } from "./mode.ts";
 import { agentName, answerOf, createDeps, describeLive, describeTask, type Live, repoId } from "./runtime.ts";
 import { continueTask, type FlowDeps, nameOf, runTask } from "./steps.ts";
+import { formatLimitNotice, limitMinutes, type LookSnapshot, type PromptKind, validateMinutes, watchPrompt } from "./time.ts";
 
 const DELIVER_EVENT = "deferred:deliver";
 const JOBS_EVENT = "jobs:running";
@@ -124,6 +125,8 @@ async function examine(ctx: ExtensionContext, name: string, code: string, args: 
 		if (asking && !agent.asks) throw refuse(`${nameOf(agent)} can only ask, but has nobody to ask: give it \`asks: scout\`, or reading tools with \`tools: ${JSON.stringify(READING)}\`.`);
 		if (agent.asks && !asking) throw refuse(`${nameOf(agent)} has a scout, but its \`tools\` leave out "${ASK_SCOUT}".`);
 		if (agentName(task, agent).length > THREAD_NAME_MAX) throw refuse(`"${agentName(task, agent)}" is too long for the name of a subagent; use a shorter task name.`);
+		const badMinutes = validateMinutes(agent.minutes, nameOf(agent));
+		if (badMinutes) throw refuse(badMinutes);
 	}
 	return { steps, agents };
 }
@@ -156,7 +159,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 
 	// Every agent call goes through the subagent tool, so it shows up in /subagents and in `agent`,
 	// and can be steered or stopped there like any other.
-	const callAgent = async (ctx: ExtensionToolContext, live: Live, agent: AgentSpec, prompt: string): Promise<AgentResult> => {
+	const callAgent = async (ctx: ExtensionToolContext, live: Live, agent: AgentSpec, prompt: string, kind?: PromptKind): Promise<AgentResult> => {
 		const { task, controller } = live;
 		const name = agentName(task, agent);
 		live.agent = name;
@@ -164,6 +167,32 @@ export default function orchestrator(pi: ExtensionAPI) {
 			const { result, isError } = await ctx.executeTool("subagent", { name, task: prompt, ...extra }, { signal: controller.signal });
 			return { result, text: textOf(result), isError };
 		};
+		let finished = false;
+		const minutes = kind ? limitMinutes(agent, kind) : undefined;
+		const stopWatch = minutes
+			? watchPrompt({
+					limitMs: Math.round(minutes * 60_000),
+					onLimit: async (elapsedMs) => {
+						let snap: LookSnapshot | undefined;
+						try {
+							const looked = await ctx.executeTool("subagent_control", { action: "look", target: name, steps: 6 });
+							if (!looked.isError) snap = (JSON.parse(textOf(looked.result)) as { look?: LookSnapshot }).look;
+						} catch {}
+						if (finished || state.closing || controller.signal.aborted) return;
+						const content = formatLimitNotice({
+							task: task.name,
+							agent: nameOf(agent),
+							thread: name,
+							step: task.step,
+							kind: kind as PromptKind,
+							elapsedMs,
+							limitMinutes: minutes,
+							look: snap,
+						});
+						state.inbox.offer({ customType: TASK_MESSAGE, content, display: true, details: { name: task.name, status: task.status, agent: name, notice: "time" } });
+					},
+				})
+			: undefined;
 		try {
 			const options = { agent: agent.role, ...(agent.model ? { model: agent.model } : {}), ...(agent.tools ? { tools: agent.tools } : {}) };
 			const fork = agent.from && task.costs?.[nameOf(agent)] === undefined ? { fork: agent.from } : {};
@@ -178,6 +207,8 @@ export default function orchestrator(pi: ExtensionAPI) {
 			const status = done.isError ? "error" : (details?.status ?? "error");
 			return { status, text: status === "done" ? answerOf(done.text) : done.text, cost: details?.cost, steers: details?.steers, handover: details?.handover };
 		} finally {
+			finished = true;
+			stopWatch?.();
 			live.agent = undefined;
 		}
 	};
@@ -190,7 +221,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 		};
 		state.live.set(task.name, live);
 		save(task);
-		const deps = createDeps({ live, dir: path.join(root, task.name), config, callAgent: (agent, prompt) => callAgent(ctx, live, agent, prompt), rules: () => readRules(root), save });
+		const deps = createDeps({ live, dir: path.join(root, task.name), config, callAgent: (agent, prompt, kind) => callAgent(ctx, live, agent, prompt, kind), rules: () => readRules(root), save });
 		const flow = task.flow && {
 			code: fs.readFileSync(flowFile(root, task.name), "utf-8"),
 			args: task.flow.args,

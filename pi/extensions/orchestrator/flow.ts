@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { Worker } from "node:worker_threads";
+import type { MinutesSpec } from "./time.ts";
 
 export interface AgentSpec {
 	role: string;
@@ -10,6 +11,7 @@ export interface AgentSpec {
 	tools?: string[];
 	asks?: AgentSpec;
 	from?: string;
+	minutes?: MinutesSpec;
 }
 
 export interface Call {

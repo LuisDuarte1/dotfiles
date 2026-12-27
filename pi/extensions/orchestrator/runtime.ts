@@ -7,6 +7,7 @@ import { describeConfig } from "./config.ts";
 import type { AgentSpec } from "./flow.ts";
 import { type AgentResult, LAND, type StepResult, type Task } from "./loop.ts";
 import { type FlowDeps, nameOf } from "./steps.ts";
+import type { PromptKind } from "./time.ts";
 
 // The scripts belong to this checkout, so a task runs the version that matches this code even
 // where ~/.local/bin is not on PATH.
@@ -101,7 +102,7 @@ export interface DepsInit {
 	live: Live;
 	dir: string;
 	config: RepoConfig;
-	callAgent(agent: AgentSpec, prompt: string): Promise<AgentResult>;
+	callAgent(agent: AgentSpec, prompt: string, kind?: PromptKind): Promise<AgentResult>;
 	rules(): string;
 	save(task: Task): void;
 }
@@ -132,7 +133,7 @@ export function createDeps({ live, dir, config, callAgent, rules, save }: DepsIn
 		}
 	};
 	return {
-		agent: (_task, agent, prompt) => callAgent(agent, prompt),
+		agent: (_task, agent, prompt, kind) => callAgent(agent, prompt, kind),
 		head,
 		async check(task) {
 			const log = path.join(logs, "check.log");

@@ -338,6 +338,45 @@ await land(await reasoner.judge({ ...work, notes: text }));`;
 	}
 });
 
+test("a slow prompt wakes the orchestrator repeatedly without stopping the agent, and invalid minutes are refused", async () => {
+	const { main, worktree, landed } = makeRepo("timedflow");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const dir = await flowsDir(session);
+		const timed = `const reasoner = agent("reasoner", { tools: ["read"] });
+const implementer = agent("implementer", { minutes: 0.025 });
+await implementer.build(await reasoner.spec());
+const work = await verify({ repair: implementer });
+await land(await reasoner.judge(work));`;
+		fs.writeFileSync(path.join(dir, "timed.js"), timed);
+		fs.writeFileSync(path.join(dir, "badnum.js"), timed.replace("minutes: 0.025", "minutes: -1"));
+		fs.writeFileSync(path.join(dir, "badkey.js"), timed.replace("minutes: 0.025", "minutes: { bogus: 5 }"));
+		const worktreeDir = worktree("timed");
+		const start = (flow: string) => say(session, delegate({ name: "timed", goal: "SLEEP4", worktree: worktreeDir, flow }));
+		assert.match(await start("badnum"), /was not started.*minutes/);
+		assert.match(await start("badkey"), /was not started.*Unknown prompt kind/);
+		assert.match(await start("timed"), /Started "timed"/);
+		const messages = () => session.events.filter(isTask).map((e) => ({ text: contentText(e.message.content), details: e.message.details as { status?: string; notice?: string; agent?: string } }));
+		await session.waitFor(() => messages().some((m) => m.details?.status === "landed"), 60_000);
+		const all = messages();
+		const notices = all.filter((m) => m.details?.notice === "time");
+		assert.ok(notices.length >= 2, JSON.stringify(all));
+		assert.equal(notices[0].details.status, "running");
+		assert.match(notices[0].text, /Task "timed": implementer \(`timed-impl`\) has been running for [^]* on the build step \(build limit: [^)]+\)/);
+		assert.match(notices[0].text, /Now: bash: sleep 4[^]*a command is running, which may be a benchmark, test, or queue for a slot/);
+		assert.match(notices[0].text, /Last steps:\n- [^]* ago: bash: echo prep/);
+		assert.match(notices[0].text, /let it go on/);
+		assert.match(notices[0].text, /steer/);
+		assert.match(notices[0].text, /stop/);
+		assert.match(notices[0].text, /change its flow/);
+		assert.equal(all.at(-1)?.details.status, "landed", all.at(-1)?.text ?? "");
+		assert.notEqual(landed("timed"), "");
+	} finally {
+		await session.close();
+	}
+});
+
 test("the flow of a waiting task can get another step", async () => {
 	const { main, worktree } = makeRepo("edited");
 	const session = open(main);

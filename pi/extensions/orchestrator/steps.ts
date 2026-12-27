@@ -2,6 +2,7 @@ import { ASK_SCOUT, HAND_OVER } from "./brief.ts";
 import { type AgentSpec, type Call, Halt, isReasoning, type JournalEntry, runFlow, stepAt } from "./flow.ts";
 import { type AgentResult, buildPrompt, conflictNote, type Deps, end, judgePrompt, LAND, LIMITS as LOOP_LIMITS, newRules, quote, retryNote, specPrompt, type StepResult, type Task, type Wait } from "./loop.ts";
 import { parseBuild, parseReply, type Reply, type Verdict } from "./reply.ts";
+import type { PromptKind } from "./time.ts";
 
 export const LIMITS = { ...LOOP_LIMITS, runs: 60, asks: 6 } as const;
 
@@ -9,7 +10,7 @@ const SPECS: readonly Verdict[] = ["spec", "revise", "next", "ask", "stop"];
 const VERDICTS: readonly Verdict[] = ["land", "revise", "next", "spec", "stop", "ask"];
 
 export interface FlowDeps extends Omit<Deps, "agent" | "prepare"> {
-	agent(task: Task, agent: AgentSpec, prompt: string): Promise<AgentResult>;
+	agent(task: Task, agent: AgentSpec, prompt: string, kind?: PromptKind): Promise<AgentResult>;
 	prepare(task: Task, options?: { measure?: boolean }): ReturnType<Deps["prepare"]>;
 	head(task: Task): Promise<string>;
 	saveBrief(task: Task, number: number, text: string): string;
@@ -42,7 +43,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 
 	// One prompt to an agent. The limit is the last line of defence: a flow is a script that somebody
 	// wrote for the occasion, and a loop in it that never ends would otherwise only show on the bill.
-	const talk = async (agent: AgentSpec, prompt: string): Promise<AgentResult> => {
+	const talk = async (agent: AgentSpec, prompt: string, kind: PromptKind): Promise<AgentResult> => {
 		const name = nameOf(agent);
 		if ((task.runs ?? 0) >= LIMITS.runs) pause("runs", "spec", `Its agents have run ${task.runs} times. Look at what it is doing before it goes on.`);
 		task.runs = (task.runs ?? 0) + 1;
@@ -51,7 +52,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 		// Whoever can ask gets nothing else, so it cannot start to search after all. A flow may say otherwise.
 		// Without this the rule would depend on the prompt, which an expensive reasoner reads past.
 		const equipped = agent.asks && !agent.tools ? { ...agent, tools: [ASK_SCOUT] } : agent;
-		const result = await deps.agent(task, equipped, intro + prompt + newRules(task, deps, name));
+		const result = await deps.agent(task, equipped, intro + prompt + newRules(task, deps, name), kind);
 		task.cost += result.cost ?? 0;
 		task.costs = { ...task.costs, [name]: (task.costs?.[name] ?? 0) + (result.cost ?? 0) };
 		if (agent.role === "implementer") task.steers.push(...(result.steers ?? []));
@@ -63,10 +64,10 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 
 	// The text of a brief or of answers. Only what was handed over counts, because in a normal reply the
 	// scout could have typed its quotes.
-	const handedOver = async (scout: AgentSpec, prompt: string): Promise<string> => {
+	const handedOver = async (scout: AgentSpec, prompt: string, kind: "brief" | "answers"): Promise<string> => {
 		let next = prompt;
 		for (let tries = 0; ; tries++) {
-			const { text, handover } = await talk(scout, next);
+			const { text, handover } = await talk(scout, next, kind);
 			const parts = (handover ?? []).filter(({ tool }) => tool === HAND_OVER).map(({ data }) => (data as { text: string }).text);
 			if (parts.length > 0) {
 				task.briefs = (task.briefs ?? 0) + 1;
@@ -80,11 +81,11 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 
 	// A prompt to somebody who may ask a scout first. The questions and then the answers are saved in the
 	// task, so a restart in between neither asks again nor sends the long first prompt a second time.
-	const converse = async (agent: AgentSpec, prompt: string): Promise<string> => {
+	const converse = async (agent: AgentSpec, prompt: string, kind: PromptKind): Promise<string> => {
 		let next = prompt;
 		for (;;) {
 			if (!task.asked) {
-				const { text, handover } = await talk(agent, next);
+				const { text, handover } = await talk(agent, next, kind);
 				const questions = (handover ?? []).filter(({ tool }) => tool === ASK_SCOUT).flatMap(({ data }) => (data as { questions: string[] }).questions);
 				if (questions.length === 0) return text;
 				task.asks = (task.asks ?? 0) + 1;
@@ -96,19 +97,19 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 				task.asked = questions;
 				deps.save(task);
 			}
-			const answers = await handedOver(agent.asks as AgentSpec, questionPrompt(task, deps, agent.asks as AgentSpec, task.asked));
+			const answers = await handedOver(agent.asks as AgentSpec, questionPrompt(task, deps, agent.asks as AgentSpec, task.asked), "answers");
 			next = `Your scout answers:\n\n${answers}`;
 			Object.assign(task, { asked: undefined, note: next });
 			deps.save(task);
 		}
 	};
 
-	const reason = async (agent: AgentSpec, prompt: string, allowed: readonly Verdict[]): Promise<Reply> => {
+	const reason = async (agent: AgentSpec, prompt: string, allowed: readonly Verdict[], kind: "spec" | "judge"): Promise<Reply> => {
 		// The step that asked may be a new one by now, when the flow was edited meanwhile. The answer of the
 		// orchestrator then comes with the full prompt, because its note was only for the old step.
 		let next = task.unread && !prompt.includes(task.unread) ? `${prompt}\n\n${task.unread}` : prompt;
 		for (let tries = 0; ; tries++) {
-			const text = await converse(agent, next);
+			const text = await converse(agent, next, kind);
 			task.unread = undefined;
 			try {
 				const reply = parseReply(text, allowed);
@@ -137,7 +138,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 
 	const askSpec = async (agent: AgentSpec, prompt: string) => {
 		if (task.accepted) return task.spec;
-		const reply = await reason(agent, task.note ?? prompt, SPECS);
+		const reply = await reason(agent, task.note ?? prompt, SPECS, "spec");
 		if (reply.verdict === "ask") pause("question", "spec", reply.sections.get("question") ?? "");
 		if (reply.verdict === "stop") finish("stopped", `The reasoner advises against it: ${reply.sections.get("why")}`);
 		return take(reply, "spec");
@@ -158,7 +159,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 		if (task.accepted) return { is: task.pending, spec: task.spec };
 		const diff = agent.asks ? await deps.diff(task, { whole: true }) : input.diff;
 		const prompt = judgePrompt(task, diff ?? "", input.notes);
-		const reply = await reason(agent, task.note ?? prompt, task.pending ? SPECS : VERDICTS);
+		const reply = await reason(agent, task.note ?? prompt, task.pending ? SPECS : VERDICTS, "judge");
 		const why = reply.sections.get("why") ?? "";
 		if (reply.verdict === "ask") pause("question", task.pending ? "spec" : "judge", reply.sections.get("question") ?? "");
 		if (reply.verdict === "stop") return { is: "stop", why };
@@ -192,10 +193,11 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 
 	// Edits until the check passes. What the implementer cannot solve is returned as text for the
 	// reasoner, because only a better spec helps then.
+	const buildKind = (): PromptKind => (!task.note ? "build" : task.note.startsWith("The check still fails") ? "repair" : "conflict");
 	const work = async (agent: AgentSpec): Promise<string | undefined> => {
 		for (;;) {
 			if (task.step !== "check") {
-				const build = parseBuild((await talk(agent, buildPrompt(task, deps))).text);
+				const build = parseBuild((await talk(agent, buildPrompt(task, deps), buildKind())).text);
 				task.report = build.report;
 				if (build.status === "mismatch") return `The implementer stopped, because the code does not match your spec:${quote(build.report)}`;
 				if (!task.committed && !(await deps.changed(task))) return `The implementer changed nothing. Its report:${quote(build.report)}`;
@@ -259,7 +261,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 		switch (name.slice(name.lastIndexOf(".") + 1)) {
 			case "brief":
 				if (fresh) go("brief");
-				return { text: await handedOver(who, briefPrompt(task, deps)) };
+				return { text: await handedOver(who, briefPrompt(task, deps), "brief") };
 			case "spec":
 				if (fresh) go("spec");
 				return askSpec(who, specPrompt(task, deps, (input as { brief?: { text?: string } } | undefined)?.brief?.text));
@@ -281,7 +283,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 				return judge(who, (input ?? {}) as { diff?: string; notes?: string });
 			case "ask":
 				if (fresh) go(nameOf(who));
-				return { text: await converse(who, task.note ?? String(input)) };
+				return { text: await converse(who, task.note ?? String(input), "ask") };
 			case "land":
 				if (fresh) go("land");
 				return land(input as Parameters<typeof land>[0]);
