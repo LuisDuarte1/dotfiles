@@ -29,7 +29,7 @@ export function filesText(root: string): string {
 		`- Starter for the watcher of rule 12: ${WATCHER}. Run it in the background like this, with your own limits:`,
 		"```js",
 		'// @options: {"defer": true, "timeout_ms": 86400000}',
-		`const watch = eval((await tools.bash({ command: "cat ${WATCHER}" })).output);`,
+		`const watch = eval((await tools.bash({ command: "cat ${WATCHER}", timeout: 30 })).output);`,
 		"return await watch({ atLeast: 5 });",
 		"```",
 		rules ? `\nThe session's rules now:\n\n${rules}` : "\nThe session has no rules of its own yet.",

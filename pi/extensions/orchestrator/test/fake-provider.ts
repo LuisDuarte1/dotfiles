@@ -72,7 +72,7 @@ function reasoner(users: string[]): AssistantMessage["content"] {
 function implementer(users: string[], results: string[], turn: number): AssistantMessage["content"] {
 	const worktree = /worktree (\S+?)\./.exec(users.join("\n"))?.[1];
 	const slow = users.length === 1 && users[0].includes("SLOW") ? "sleep 30; " : "";
-	if (turn === 0) return call("bash", { command: `${slow}echo change-${users.length} >> ${worktree}/app.txt` });
+	if (turn === 0) return call("bash", { command: `${slow}echo change-${users.length} >> ${worktree}/app.txt`, timeout: 60 });
 	return text(`STATUS: done\nChanged app.txt (${results.length}).`);
 }
 

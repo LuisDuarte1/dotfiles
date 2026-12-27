@@ -19,6 +19,7 @@ before(() => {
 	};
 	link(path.join(here, ".."), "extensions/orchestrator");
 	link(path.join(here, "fake-provider.ts"), "extensions/fake-provider.ts");
+	link(path.join(root, "pi", "extensions", "bash-timeout.ts"), "extensions/bash-timeout.ts");
 	for (const role of ["reasoner", "implementer", "scout"]) link(path.join(root, "pi", "agents", `${role}.md`), `agents/${role}.md`);
 	const settings = JSON.parse(fs.readFileSync(path.join(sandbox.agentDir, "settings.json"), "utf-8"));
 	settings.compaction = { enabled: true, keepRecentTokens: 1 };
@@ -184,6 +185,7 @@ test("the starter watcher runs as the system prompt says, and wakes the session"
 		await taskMessage(session, 0);
 		const start = /```js\n([^]*?)\n```/.exec(await say(session, "files?"))?.[1];
 		assert.ok(start);
+		assert.match(await say(session, 'script:await tools.bash({ command: "true" });'), /timeout/i);
 		await say(session, `script:${start.replace("{ atLeast: 5 }", "{ waiting: 1 }")}`);
 		await session.waitFor(() => session.events.some(isCustom("codemode-result")), 60_000);
 		assert.match(contentText(session.events.find(isCustom("codemode-result"))?.message.content), /task asks has been waiting \d+ min for you \(review\)\n\nThe watcher has ended/);
@@ -461,9 +463,9 @@ test("results that finish during a turn arrive together, in one turn", async () 
 	const session = open(main);
 	try {
 		await command(session, "/orchestrator");
-		for (const n of [1, 2, 3]) await say(session, `script:${DEFER}await tools.bash({ command: "sleep 2" }); return "result ${n}";`);
+		for (const n of [1, 2, 3]) await say(session, `script:${DEFER}await tools.bash({ command: "sleep 2", timeout: 30 }); return "result ${n}";`);
 		const before = replies(session).length;
-		await say(session, 'script:await tools.bash({ command: "sleep 4" }); return "slow";');
+		await say(session, 'script:await tools.bash({ command: "sleep 4", timeout: 30 }); return "slow";');
 		await session.waitFor(() => session.events.filter(isCustom("codemode-result")).length === 3);
 		await session.waitFor(() => replies(session).some((reply) => /result 3/.test(reply)));
 		const after = replies(session).slice(before);
@@ -480,7 +482,7 @@ test("above the limit it compacts between turns, and a result that arrives meanw
 	try {
 		await command(session, "/orchestrator");
 		const ends = () => session.events.filter((e) => e.type === "compaction_end");
-		await session.send({ type: "prompt", message: `script:${DEFER}await tools.bash({ command: "sleep 1" }); return "late result";` });
+		await session.send({ type: "prompt", message: `script:${DEFER}await tools.bash({ command: "sleep 1", timeout: 30 }); return "late result";` });
 		await session.waitFor(() => ends().length > 0);
 		assert.equal(ends()[0].errorMessage, undefined);
 		assert.ok(ends()[0].result, "it compacted");
