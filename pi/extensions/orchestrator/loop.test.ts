@@ -109,6 +109,14 @@ test("next adds a commit to the task instead of amending the last one", async ()
 	assert.match(reportText(t, 0), /Its commits:\n- 111 app: one\n- abc1234 app: two/);
 });
 
+test("an approval can bring a better commit message than the spec had", async () => {
+	const { deps } = play({ reasoner: [spec(), `${LANDS}\n## Commit\n\`\`\`\napp: change it\n\n12% faster.\n\`\`\``], implementer: [DONE] });
+	const t = await run(task(), deps);
+	assert.deepEqual([t.status, t.reword, t.spec?.commit], ["landed", true, "app: change it\n\n12% faster."]);
+	const plain = await run(task(), play({ reasoner: [spec(), LANDS], implementer: [DONE] }).deps);
+	assert.deepEqual([plain.reword, plain.spec?.commit], [undefined, "app: change it"]);
+});
+
 test("a task that stops after a finished commit says so", async () => {
 	const { deps } = play({ reasoner: [spec(), spec("next"), "VERDICT: stop\n## Why\nthe second one gains nothing"], implementer: [DONE, DONE] });
 	const t = await run(task(), deps);

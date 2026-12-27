@@ -230,6 +230,27 @@ test("prepare commits, rebases onto the moved base and runs every step; push pub
 	assert.equal(git(work, "ls-remote", "origin", "refs/heads/fix").split("\t")[0], git(work, "rev-parse", "HEAD"));
 });
 
+test("a push with a message rewords the last commit, but never somebody else's", async () => {
+	const { main, work, git, run, message, ready } = repo({ commitFlags: "-s" });
+	await ready;
+	write(work, "app.txt", "one\nTWO\nthree\n");
+	assert.equal((await run("orch-land", ["--message-file", message])).code, 0);
+	const tree = git(work, "rev-parse", "HEAD^{tree}");
+	writeFileSync(message, "app: change it\n\n12% faster.\n");
+	const pushed = await run("orch-land", ["--push", "--message-file", message]);
+	assert.equal(pushed.code, 0, pushed.out);
+	assert.match(git(work, "log", "-1", "--format=%B"), /^app: change it\n\n12% faster\.\n\nSigned-off-by: Test <test@example\.com>$/);
+	assert.equal(git(work, "rev-parse", "HEAD^{tree}"), tree);
+	assert.equal(git(work, "rev-list", "--count", "origin/main..HEAD"), "1");
+	assert.equal(git(main, "ls-remote", "origin", "refs/heads/fix").split("\t")[0], git(work, "rev-parse", "HEAD"));
+
+	git(work, "commit", "-q", "--allow-empty", "--author", "Other <other@example.com>", "-m", "theirs");
+	const kept = await run("orch-land", ["--push", "--message-file", message]);
+	assert.equal(kept.code, 0, kept.out);
+	assert.match(kept.out, /not a commit of ours, so its message stays/);
+	assert.equal(git(work, "log", "-1", "--format=%s"), "theirs");
+});
+
 test("each failing step has its own exit status", async () => {
 	for (const [step, code] of [["check", 12], ["test", 13], ["measure", 14]] as const) {
 		const { work, run, message, ready } = repo({ [step]: "echo 'error: no'; false" });

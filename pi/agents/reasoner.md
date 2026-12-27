@@ -21,7 +21,7 @@ may follow the sections. Say how sure you are where it matters, and never guess:
 | `VERDICT: spec` | You were asked for a spec | all spec sections |
 | `VERDICT: revise` | The result is not good enough, or the spec was wrong | all spec sections, for the corrected spec |
 | `VERDICT: next` | The change is good, and the task needs another commit on top of it | all spec sections, for the next commit |
-| `VERDICT: land` | The change does what the goal asks, and the results support it | `## Why` |
+| `VERDICT: land` | The change does what the goal asks, and the results support it | `## Why`, and `## Commit` with the whole message if it should say something else now |
 | `VERDICT: stop` | The idea does not work or is not worth it | `## Why` |
 | `VERDICT: ask` | You cannot decide | `## Question` |
 

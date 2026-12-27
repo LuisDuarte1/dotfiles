@@ -39,6 +39,7 @@ export interface Task {
 	report?: string;
 	steers: string[];
 	why?: string;
+	reword?: boolean;
 	commit?: string;
 	commits?: string[];
 	followUps: string[];
@@ -121,7 +122,7 @@ function judgePrompt(task: Task, diff: string): string {
 		.join("\n\n");
 	const steers = task.steers.length > 0 ? `# Messages the implementer got while it worked\n\nThey may differ from your spec.\n\n${task.steers.map((s) => `- ${s}`).join("\n")}` : undefined;
 	return [
-		"Your spec is built and tested. Judge it: reply with `VERDICT: land`, `revise`, `next`, `stop` or `ask`.",
+		"Your spec is built and tested. Judge it: reply with `VERDICT: land`, `revise`, `next`, `stop` or `ask`. If the commit message should say something else now, for example measured numbers, add the whole new message to `land` as `## Commit`.",
 		`# The whole task so far\n\n${diff}`,
 		`# Results\n\n${results || "(nothing ran)"}`,
 		`# The implementer's report\n\n${task.report || "(none)"}`,
@@ -275,6 +276,7 @@ async function judgeStep(task: Task, deps: Deps): Promise<void> {
 	if (reply.verdict === "stop") return end(task, deps, "stopped", `The reasoner advises against landing it: ${reply.sections.get("why")}`);
 	if (reply.verdict === "land") {
 		task.why = reply.sections.get("why");
+		if (reply.commit && task.spec) Object.assign(task, { reword: true, spec: { ...task.spec, commit: reply.commit } });
 		return go(task, deps, "land");
 	}
 	if (reply.verdict === "next") {

@@ -40,7 +40,8 @@ the rebase.
 Options:
   --dir DIR            Worktree to land (default: the current directory)
   --base REF           Land on REF instead of the configured base
-  --message-file FILE  Commit message; required when there is something to commit
+  --message-file FILE  Commit message; required when there is something to commit.
+                       With --push: replaces the message of the last commit
   --amend              Put new edits into the last commit instead of a new one,
                        if that commit is yours and not on the base yet
   --logs DIR           Where the output of each step goes
@@ -176,6 +177,12 @@ if [[ "$push" -eq 0 ]]; then
 fi
 
 [[ -z "$(git status --porcelain)" ]] || { error "$top has uncommitted changes; prepare it first"; exit 2; }
+if [[ -n "$message" ]] && ! head_is_ours; then
+    warn "HEAD is not a commit of ours, so its message stays"
+elif [[ -n "$message" ]]; then
+    read -r -a flags <<<"$(jq -r '.commitFlags // empty' "$config")"
+    git commit -q --amend "${flags[@]}" -F "$message" >"$logs/commit.log" 2>&1 || { error "git commit failed"; tail -n 40 "$logs/commit.log"; exit 10; }
+fi
 before=$(git rev-parse HEAD)
 fetch_base
 rebase

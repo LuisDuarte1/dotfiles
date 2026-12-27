@@ -40,6 +40,12 @@ test("the commit message loses its fence, and review accepts emphasis", () => {
 	assert.throws(() => parseReply(`VERDICT: spec\n${spec({ Review: "maybe" })}`, ["spec"]), /must start with yes or no/);
 });
 
+test("an approval may hold one new commit message", () => {
+	assert.equal(parseReply("VERDICT: land\n## Why\nx\n## Commit\n```\napp: one\n```", ["land"]).commit, "app: one");
+	assert.equal(parseReply("VERDICT: land\n## Why\nx", ["land"]).commit, undefined);
+	assert.throws(() => parseReply("VERDICT: land\n## Why\nx\n## Commit\nCommit 1: a\nCommit 2: b", ["land"]), /holds one message, for the last commit/);
+});
+
 test("one spec is one commit, and the error says how to get more", () => {
 	const two = "Commit 1 (commit with `git commit -s`):\n```text\napp: one\n```\n\nCommit 2 (leave uncommitted):\n```text\napp: two\n```";
 	for (const Commit of [two, "Commit 1: app: one\nCommit 2: app: two"]) {

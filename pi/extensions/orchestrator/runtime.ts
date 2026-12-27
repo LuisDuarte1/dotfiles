@@ -141,7 +141,10 @@ export function createDeps({ live, dir, config, callAgent, rules, save }: DepsIn
 			return { code: ran.code, output: tail(ran.output, MAX_OUTPUT), results: stepResults(ran.output, logs), commit: await head(task) };
 		},
 		async push(task) {
-			const ran = await script("push.log", LAND_SCRIPT, ["--dir", task.worktree, ...base(task), "--logs", logs, "--push"], task);
+			const message = path.join(dir, "commit.txt");
+			if (task.reword) fs.writeFileSync(message, `${task.spec?.commit}\n`);
+			const args = ["--dir", task.worktree, ...base(task), "--logs", logs, "--push", ...(task.reword ? ["--message-file", message] : [])];
+			const ran = await script("push.log", LAND_SCRIPT, args, task);
 			return { step: "push", code: ran.code, seconds: ran.seconds, output: tail(ran.output, MAX_OUTPUT), ...(ran.code === 0 ? { commit: await head(task), commits: await commits(task) } : {}) };
 		},
 		changed: async (task) => (await git(task, "status", "--porcelain")) !== "",

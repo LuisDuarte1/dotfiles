@@ -34,6 +34,7 @@ export interface Reply {
 	sections: Map<string, string>;
 	followUps?: string;
 	spec?: Spec;
+	commit?: string;
 }
 
 const key = (heading: string) => heading.toLowerCase().replace(/[^a-z]+/g, " ").trim();
@@ -98,7 +99,13 @@ export function parseReply(text: string, allowed: readonly Verdict[]): Reply {
 		throw new Error(`Your \`VERDICT: ${verdict}\` misses these sections, or they are empty: ${names}. Send the whole reply again, with all of them.`);
 	}
 	const reply: Reply = { verdict, sections, followUps: sections.get(key("Follow-ups")) };
-	if (verdict === "land" || verdict === "stop" || verdict === "ask") return reply;
+	if (verdict === "stop" || verdict === "ask") return reply;
+	if (verdict === "land") {
+		// The spec's message was written before anything was measured, so the approval may bring a better one.
+		const commit = sections.get("commit");
+		if (commit && severalCommits(commit)) throw new Error("`## Commit` after `VERDICT: land` holds one message, for the last commit. Send the whole reply again.");
+		return commit ? { ...reply, commit: unfence(commit) } : reply;
+	}
 	if (severalCommits(sections.get("commit") ?? "")) {
 		throw new Error("`## Commit` holds one message, because one spec is one commit. Send the whole reply again with the spec of the first commit only. Once that is built and judged, `VERDICT: next` takes the spec of the following one.");
 	}
