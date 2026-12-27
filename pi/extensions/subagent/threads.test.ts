@@ -31,7 +31,7 @@ test("runRecords reads tool results and run entries, keeping each call's latest 
 test("findThread continues a name whose earlier run came from a script", () => {
 	const thread = (prompt: number) => ({ thread: { name: "scout", agent: "tester", prompt }, sessionFile: `/s${prompt}`, model: "m" });
 	const branch = [runEntry("p/1", thread(1)), toolResult("x", { thread: { name: "other", prompt: 1 }, sessionFile: "/o" })];
-	assert.deepEqual(findThread(branch, "scout"), { sessionFile: "/s1", agent: "tester", model: "m", prompts: 1, transport: undefined });
+	assert.deepEqual(findThread(branch, "scout"), { sessionFile: "/s1", agent: "tester", model: "m", prompts: 1, transport: undefined, tools: undefined });
 	assert.equal(findThread(branch, "nobody"), undefined);
 });
 

@@ -28,6 +28,7 @@ import {
 	formatCost,
 	formatDuration,
 	formatTokens,
+	type Handover,
 	lastEntryId,
 	lastText,
 	oneLine,
@@ -70,6 +71,7 @@ interface SubagentDetails {
 	transport?: TransportRef;
 	deferred?: boolean;
 	callId?: string;
+	handover?: Handover[];
 }
 
 function detailsFor(
@@ -95,6 +97,7 @@ function detailsFor(
 		stderr: run.stderr,
 		sessionFile: run.sessionFile,
 		steers: run.steers.length > 0 ? run.steers : undefined,
+		handover: run.handover,
 	};
 }
 
@@ -175,6 +178,7 @@ interface SubagentParams {
 	context?: string;
 	defer?: boolean;
 	fork?: string;
+	tools?: string[];
 	[transport: string]: unknown;
 }
 
@@ -197,6 +201,12 @@ function subagentParameters(transports: SubagentTransport[]) {
 			Type.String({
 				description: "Optional provider/model-id override for this call; otherwise uses the agent's model or the default. Fable parents still cannot delegate to Fable models.",
 				minLength: 1,
+			}),
+		),
+		tools: Type.Optional(
+			Type.Array(Type.String(), {
+				description: "Optional list of the only tools it gets, instead of those of its agent file. A named subagent keeps it for follow-ups.",
+				minItems: 1,
 			}),
 		),
 		context: Type.Optional(
@@ -301,6 +311,11 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				config: loadConfig(CONFIG_FILE),
 			});
 
+			// The child is started with exactly these, so a tool that is missing here cannot be called at all.
+			// Follow-ups and forks keep them, because changed tools would also lose the prompt cache.
+			const ownTools = params.tools ?? prior?.tools ?? source?.tools;
+			const tools = ownTools ?? agent?.tools;
+
 			const priorFile = prior && fs.existsSync(prior.sessionFile) ? path.resolve(prior.sessionFile) : undefined;
 			const priorRun = prior?.transport ? { value: prior.transport.value, continues: priorFile !== undefined } : undefined;
 			const transportValue = transport?.resolve
@@ -329,7 +344,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 			const sessionId = ctx.sessionManager.getSessionId();
 			const sessionDir = path.resolve(SESSIONS_ROOT, sessionId);
 			const thread: ThreadDetails | undefined =
-				name === undefined ? undefined : { name, agent: agent?.name, prompt: prior && priorFile ? prior.prompts + 1 : 1 };
+				name === undefined ? undefined : { name, agent: agent?.name, prompt: prior && priorFile ? prior.prompts + 1 : 1, ...(ownTools ? { tools: ownTools } : {}) };
 			const details = () => detailsFor(run, agent?.source, thread, transportRef);
 			const deferred = params.defer === true && canDefer(ctx.mode);
 			const { cwd, hasUI } = ctx; // a deferred run can outlive this ctx through a /reload
@@ -359,7 +374,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				const args = ["--mode", "rpc", "--session-dir", sessionDir];
 				if (subagentModel) args.push("--model", subagentModel);
 				if (agent?.thinking) args.push("--thinking", agent.thinking);
-				if (agent?.tools && agent.tools.length > 0) args.push("--tools", agent.tools.join(","));
+				if (tools && tools.length > 0) args.push("--tools", tools.join(","));
 
 				let tmp: { dir: string; filePath: string } | undefined;
 				let release: (() => void) | undefined;
@@ -408,7 +423,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 						run.activity = "starting";
 					}
 					const invocation = getPiInvocation(args);
-					const spec = { model: subagentModel, thinking: agent?.thinking, tools: agent?.tools, systemPrompt: agent?.systemPrompt };
+					const spec = { model: subagentModel, thinking: agent?.thinking, tools, systemPrompt: agent?.systemPrompt };
 					await runChild({
 						run,
 						createChild: transport ? (o) => transport.createChild(o, transportValue, spec) : undefined,
@@ -430,9 +445,9 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 					if (ticker) clearInterval(ticker);
 					if (run.status === "running") run.status = "error"; // a throw must not leave the name busy
 					registry.finish(run);
-					// Pi gives nested calls the id "<parent>/<n>", and only those lack a tool result
-					// in the transcript, so only they need the entry that keeps their thread.
-					if (nested) (state.pi ?? pi).appendEntry(RUN_ENTRY, { callId, details: details() });
+					// Only nested calls lack a tool result in the transcript, so only they need the entry that keeps
+					// their thread. What was handed over is left out: it can be long, and the caller has it already.
+					if (nested) (state.pi ?? pi).appendEntry(RUN_ENTRY, { callId, details: { ...details(), handover: undefined } });
 					if (tmp) await fs.promises.rm(tmp.dir, { recursive: true, force: true }).catch(() => {});
 				}
 

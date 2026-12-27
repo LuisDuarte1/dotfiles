@@ -144,6 +144,17 @@ test("formats durations, tokens and tool arguments", () => {
 	assert.equal(summarizeArgs("mystery", { a: 1 }), '{"a":1}');
 });
 
+test("a tool that ends the turn hands over its data, unless the run goes on", () => {
+	const ended = (tool: string, terminate: boolean) => ({ type: "tool_execution_end", toolCallId: tool, toolName: tool, isError: false, result: { content: [{ type: "text", text: `${tool} text` }], details: { from: tool }, terminate } });
+	const run = feed(newRun(), [{ type: "message_start", message: assistant([]) }, ended("ask", true), ended("bash", false)]);
+	assert.deepEqual(run.handover, [{ tool: "ask", text: "ask text", data: { from: "ask" } }]);
+	run.status = "done";
+	assert.equal(resultText(run), "It ended its turn with `ask`:\n\nask text");
+	feed(run, [{ type: "message_start", message: assistant([]) }]);
+	assert.equal(run.handover, undefined);
+	assert.equal(resultText(run), "(no output)");
+});
+
 test("tells the parent about user stops and steering", () => {
 	const run = createRun({ id: 1, task: "t" });
 	run.status = "stopped";

@@ -8,6 +8,7 @@ export interface ThreadDetails {
 	agent?: string;
 	prompt: number;
 	after?: string;
+	tools?: string[];
 }
 
 export interface TransportRef {
@@ -21,6 +22,7 @@ export interface ThreadRef {
 	model?: string;
 	prompts: number;
 	transport?: TransportRef;
+	tools?: string[];
 }
 
 type BranchEntry = ReturnType<ExtensionContext["sessionManager"]["getBranch"]>[number];
@@ -70,6 +72,7 @@ export function findThread(branch: readonly BranchEntry[], name: string): Thread
 			model: details.model,
 			prompts: details.thread.prompt,
 			transport: details.transport,
+			tools: details.thread.tools,
 		};
 	}
 	return found;

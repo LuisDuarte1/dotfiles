@@ -31,6 +31,11 @@ export interface NoteItem extends ItemBase {
 	text: string;
 	level: "info" | "warning" | "error";
 }
+export interface Handover {
+	tool: string;
+	text: string;
+	data: unknown;
+}
 export type TranscriptItem = TextItem | ToolItem | UserItem | NoteItem;
 
 export interface RunState {
@@ -56,6 +61,7 @@ export interface RunState {
 	stderr: string;
 	sawPrompt: boolean;
 	blocks?: Map<number, TranscriptItem>;
+	handover?: Handover[];
 	// Optional because a /reload hands runs made by older code to this one, and those lack them:
 	// when events happened, where the run is, and what the parent agent (not the user) did to it.
 	eventAt?: number;
@@ -228,6 +234,7 @@ function reduce(run: RunState, event: JsonAgentSessionEvent, now: number): void 
 		case "message_start":
 			if (event.message.role === "assistant") {
 				run.blocks = new Map();
+				run.handover = undefined;
 				run.activity = "waiting for model";
 			}
 			break;
@@ -311,6 +318,10 @@ function reduce(run: RunState, event: JsonAgentSessionEvent, now: number): void 
 			item.endedAt = now;
 			item.rev++;
 			run.activity = "waiting for model";
+			// A tool that ends the turn is the child's last word, and its data is what the parent waits for.
+			// If the run goes on after all, the next assistant message drops it again.
+			const result = event.result as { terminate?: boolean; details?: unknown } | undefined;
+			if (result?.terminate && !event.isError) (run.handover ??= []).push({ tool: event.toolName, text: toolResultText(result), data: result.details });
 			break;
 		}
 		case "turn_end":
@@ -429,7 +440,8 @@ const steerList = (steers: string[]) => steers.map((steer) => `- ${oneLine(steer
 // The parent model only sees this text, so it must learn about user steering or a
 // user stop here; otherwise it may "fix" a deliberate change of direction.
 export function resultText(run: RunState): string {
-	const output = lastText(run.lastAssistant);
+	const handed = run.handover?.map(({ tool, text }) => `It ended its turn with \`${tool}\`:\n\n${text}`) ?? [];
+	const output = [lastText(run.lastAssistant), ...handed].filter(Boolean).join("\n\n");
 	let text: string;
 	if (run.status === "done") {
 		text = output || "(no output)";

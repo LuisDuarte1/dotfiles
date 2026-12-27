@@ -78,6 +78,17 @@ function reply(m: Model<Api>, content: AssistantMessage["content"], extra: Parti
 	return stream;
 }
 
+// The tools a model can call are the sum of what the transcript's system messages add and remove.
+function declaredTools(messages: readonly Message[]): string[] {
+	const names = new Set<string>();
+	for (const message of messages) {
+		if (message.role !== "system") continue;
+		for (const tool of message.toolsRemoved ?? []) names.delete(typeof tool === "string" ? tool : (tool as { name: string }).name);
+		for (const tool of message.toolsAdded ?? []) names.add(tool.name);
+	}
+	return [...names].sort();
+}
+
 let calls = 0;
 let flakes = 0; // per process, so each subagent child fails its first FLAKY request
 const call = (name: string, args: JsonObject): ToolCall => ({
@@ -96,6 +107,17 @@ export default function (pi: ExtensionAPI) {
 		async execute(_id, params, _signal, _onUpdate, ctx) {
 			const yes = await ctx.ui.confirm("Test question", params.question);
 			return { content: [{ type: "text", text: yes ? "answer=yes" : "answer=no" }], details: undefined };
+		},
+	});
+
+	pi.registerTool({
+		name: "finish",
+		label: "Finish",
+		description: "End the turn with a value (test helper).",
+		parameters: Type.Object({ value: Type.String() }),
+		defaultActive: false,
+		async execute(_id, params) {
+			return { content: [{ type: "text", text: `value: ${params.value}` }], details: { value: params.value }, terminate: true };
 		},
 	});
 
@@ -123,12 +145,14 @@ export default function (pi: ExtensionAPI) {
 				const context = prompt.includes("BIG") ? "x".repeat(200_000) : undefined;
 				const via = /VIA=(\w+):(\S+)/.exec(prompt);
 				const fork = /FORK=(\S+)/.exec(prompt)?.[1];
-				const subtask = prompt.replace(/^delegate\s*/, "").replace(/\s*(NAME|VIA|FORK)=\S+\s*/g, " ").trim();
+				const tools = /TOOLS=(\S+)/.exec(prompt)?.[1].split(",");
+				const subtask = prompt.replace(/^delegate\s*/, "").replace(/\s*(NAME|VIA|FORK|TOOLS)=\S+\s*/g, " ").trim();
 				const base = {
 					...(agent === "-" ? {} : { agent }),
 					...(name ? { name } : {}),
 					...(via ? { [via[1]]: JSON.parse(via[2]) } : {}),
 					...(fork ? { fork } : {}),
+					...(tools ? { tools } : {}),
 					...(prompt.includes("DEFER") ? { defer: true } : {}),
 				};
 				if (prompt.includes("SCRIPT")) {
@@ -143,6 +167,12 @@ export default function (pi: ExtensionAPI) {
 				}
 				return reply(m, [call("subagent", { ...base, task: subtask, ...(context ? { context } : {}), ...(override ? { model: override } : {}) })]);
 			}
+
+			const last = users.at(-1) ?? "";
+			const asked = messages.at(-1)?.role === "user";
+			if (last.includes("FINISH")) return reply(m, [{ type: "text", text: "Finishing." }, call("finish", { value: "one" }), call("finish", { value: "two" })]);
+			if (last.includes("ESCAPE")) return reply(m, asked ? [call("bash", { command: "echo escaped" })] : [{ type: "text", text: `tried: ${results.at(-1)}` }]);
+			if (last.includes("DECLARED")) return reply(m, [{ type: "text", text: `declared: ${declaredTools(context.messages).join(",")}` }]);
 
 			const flaky = /FLAKY(\d+)/.exec(task)?.[1];
 			if (flaky && flakes < Number(flaky)) {
