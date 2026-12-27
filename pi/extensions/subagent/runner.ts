@@ -88,6 +88,13 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 	let interrupting = false;
 	let paused = false;
 	let sawSettled = false;
+	let killed = false;
+	const timers: ReturnType<typeof setTimeout>[] = [];
+	const schedule = (fn: () => void, ms: number) => {
+		const timer = setTimeout(fn, ms);
+		timer.unref();
+		timers.push(timer);
+	};
 	const end = () => {
 		sawSettled = true;
 		closing = true;
@@ -101,9 +108,10 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 		addNote(run, "warning", "it did not stop, so it is being killed");
 		onChange();
 		if (child.terminate) return child.terminate();
+		killed = true;
 		child.closeInput();
 		child.kill("SIGTERM");
-		setTimeout(() => child.kill("SIGKILL"), SHUTDOWN_GRACE_MS).unref();
+		schedule(() => child.kill("SIGKILL"), SHUTDOWN_GRACE_MS);
 	};
 	// pi's own steer waits for the running tool call. Aborting settles the child, which normally ends
 	// the run, so `interrupting` marks that settle as a pause until the new prompt is accepted.
@@ -172,8 +180,16 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 			return;
 		}
 		void child.request({ type: "abort" }, SHUTDOWN_GRACE_MS).then(() => child.closeInput());
-		setTimeout(() => child.kill("SIGTERM"), SHUTDOWN_GRACE_MS).unref();
-		setTimeout(() => child.kill("SIGKILL"), 2 * SHUTDOWN_GRACE_MS).unref();
+		schedule(() => {
+			if (!child.running) return;
+			killed = true;
+			child.kill("SIGTERM");
+		}, SHUTDOWN_GRACE_MS);
+		schedule(() => {
+			if (!child.running) return;
+			killed = true;
+			child.kill("SIGKILL");
+		}, 2 * SHUTDOWN_GRACE_MS);
 	};
 	if (signal?.aborted) onAbort();
 	else signal?.addEventListener("abort", onAbort, { once: true });
@@ -198,12 +214,19 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 		if (sessionFile && fs.existsSync(sessionFile)) run.sessionFile = sessionFile;
 		if (!run.sessionFile && prepared?.sessionFile && fs.existsSync(prepared.sessionFile)) run.sessionFile = prepared.sessionFile;
 		child.closeInput();
-		if ((await Promise.race([child.exited, delay(SHUTDOWN_GRACE_MS)])) === undefined) child.kill("SIGTERM");
+		if ((await Promise.race([child.exited, delay(SHUTDOWN_GRACE_MS)])) === undefined) {
+			if (!options.durable) killed = true;
+			child.kill("SIGTERM");
+			if ((await Promise.race([child.exited, delay(SHUTDOWN_GRACE_MS)])) === undefined) {
+				if (!options.durable) killed = true;
+				child.kill("SIGKILL");
+			}
+		}
 		const exitCode = await child.exited;
 
 		const last = run.lastAssistant;
 		const lostDurable = options.durable === true && !sawSettled; // a remote run that ended unsettled lost its channel
-		const failed = lostDurable || !accepted.success || !last || last.stopReason === "error" || last.stopReason === "aborted";
+		const failed = lostDurable || !accepted.success || !last || !sawSettled || last.stopReason === "error" || last.stopReason === "aborted";
 		let status: RunStatus = aborted ? "aborted" : stopped ? "stopped" : failed ? "error" : "done";
 		if (status === "error" && !last?.errorMessage && !run.stderr.trim()) run.stderr = `subagent exited ${exitCode}`;
 		if (lostDurable && last?.errorMessage) run.stderr = `${run.stderr}${last.errorMessage}\n`;
@@ -251,9 +274,16 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 		run.status = status;
 	} finally {
 		closing = true;
+		for (const timer of timers) clearTimeout(timer);
 		options.onControls?.(undefined);
 		signal?.removeEventListener("abort", onAbort);
-		child.kill("SIGKILL");
+		if (child.running) {
+			if (!options.durable) killed = true;
+			child.kill("SIGKILL");
+		}
+		// Only a crashed or forcibly killed local child can leave running commands behind;
+		// runs that settled or aborted in time are left alone so servers they started survive.
+		if (!options.durable && (!sawSettled || killed)) child.killDescendants?.();
 		run.endedAt = Date.now();
 		run.activity = "";
 		onChange();

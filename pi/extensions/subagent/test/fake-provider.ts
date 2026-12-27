@@ -100,6 +100,19 @@ const call = (name: string, args: JsonObject): ToolCall => ({
 
 export default function (pi: ExtensionAPI) {
 	pi.registerTool({
+		name: "block",
+		label: "Block",
+		description: "Block the event loop (test helper).",
+		parameters: Type.Object({}),
+		defaultActive: true,
+		async execute() {
+			await new Promise((resolve) => setTimeout(resolve, 150));
+			Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 60_000);
+			return { content: [{ type: "text", text: "blocked" }], details: undefined };
+		},
+	});
+
+	pi.registerTool({
 		name: "ask",
 		label: "Ask",
 		description: "Ask the user a yes/no question (test helper).",
@@ -197,6 +210,17 @@ export default function (pi: ExtensionAPI) {
 			}
 			if (task.includes("FAIL")) {
 				return reply(m, [], { stopReason: "error", errorMessage: "boom from fake child" });
+			}
+			const cmdMark = /CMD_MARK=(\S+)/.exec(task)?.[1];
+			const cmdFile = /CMD_FILE=(\S+)/.exec(task)?.[1];
+			if (results.length === 0 && cmdMark && cmdFile) {
+				const command = `node -e 'setTimeout(() => {}, 20000)' ${cmdMark} && echo ${cmdMark} >> ${JSON.stringify(cmdFile)}`;
+				return reply(m, task.includes("BLOCK") ? [call("bash", { command }), call("block", {})] : [call("bash", { command })]);
+			}
+			const startServer = /START_SERVER=(\S+)/.exec(task)?.[1];
+			if (results.length === 0 && startServer) {
+				const command = `setsid node -e 'setTimeout(() => {}, 20000)' ${startServer} </dev/null >/dev/null 2>&1 &`;
+				return reply(m, [call("bash", { command })]);
 			}
 			const sleep = /SLEEP(\d+)/.exec(task)?.[1];
 			// Blocks the whole child process, so it answers neither an abort nor SIGTERM, and only the

@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { killOrphans, newRunId, RUN_ENV } from "./orphans.ts";
 import type {
 	JsonAgentSessionEvent,
 	RpcCommand,
@@ -37,6 +38,7 @@ export interface RpcChannel {
 	respondUi(id: string, body: UiResponseBody): void;
 	closeInput(): void;
 	kill(signal: NodeJS.Signals): void;
+	killDescendants?(): void;
 	// Ends a child that does not react to an abort. Without it the runner closes the input and then
 	// sends SIGTERM and SIGKILL, which for a durable child would only detach from it.
 	terminate?(): void;
@@ -79,12 +81,13 @@ export class RpcChild implements RpcChannel {
 	private inputClosed = false;
 	private hasExited = false;
 	private readonly options: RpcChildOptions;
+	private readonly runId = newRunId();
 
 	constructor(options: RpcChildOptions) {
 		this.options = options;
 		// Opts this child into reload-broadcast, which is safe only because the runner reads the aborted settle
 		// before a reload as a pause, and marks it a child, whose deferred calls must run inline.
-		const env = { ...process.env, PI_RELOAD_BROADCAST: "1", PI_SUBAGENT_CHILD: "1" };
+		const env = { ...process.env, PI_RELOAD_BROADCAST: "1", PI_SUBAGENT_CHILD: "1", [RUN_ENV]: this.runId };
 		this.proc = spawn(options.command, options.args, { cwd: options.cwd, env, shell: false, stdio: "pipe" });
 		const splitter = createLineSplitter((line) => this.handleLine(line));
 		this.proc.stdout.setEncoding("utf-8");
@@ -93,14 +96,26 @@ export class RpcChild implements RpcChannel {
 		this.proc.stderr.on("data", (chunk: string) => options.onStderr?.(chunk));
 		this.proc.stdin.on("error", () => {});
 		this.exited = new Promise((resolve) => {
+			let exitTimer: ReturnType<typeof setTimeout> | undefined;
 			const finish = (code: number) => {
 				if (this.hasExited) return;
+				if (exitTimer) clearTimeout(exitTimer);
 				this.hasExited = true;
 				splitter.flush();
 				this.failPending("subagent process exited");
 				resolve(code);
 			};
 			this.proc.on("close", (code) => finish(code ?? 1));
+			// A descendant holding stdout/stderr delays close until it exits, which would stall
+			// cleanup after a crash; settle shortly after exit once buffered output has drained.
+			this.proc.on("exit", (code) => {
+				exitTimer = setTimeout(() => {
+					this.proc.stdout.destroy();
+					this.proc.stderr.destroy();
+					finish(code ?? 1);
+				}, 200);
+				exitTimer.unref();
+			});
 			this.proc.on("error", (error) => {
 				options.onStderr?.(`${error.message}\n`);
 				finish(1);
@@ -145,6 +160,10 @@ export class RpcChild implements RpcChannel {
 
 	kill(signal: NodeJS.Signals): void {
 		if (!this.hasExited) this.proc.kill(signal);
+	}
+
+	killDescendants(): void {
+		killOrphans(this.runId);
 	}
 
 	private write(record: object): boolean {
