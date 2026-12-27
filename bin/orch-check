@@ -239,7 +239,7 @@ if [[ "$status" -eq 0 ]]; then
     # The output is kept as well, since a reviewer reads it when the step is skipped.
     if [[ -n "$key" && "$(code_key || true)" == "$key" ]]; then
         mkdir -p "$passed"
-        find "$passed" -type f -mtime +7 -delete
+        find "$passed" -type f -mtime +7 -delete 2>/dev/null || true  # another check may rename a file away meanwhile
         tail -c 200000 "$log" > "$passed/$key.$$" && mv "$passed/$key.$$" "$passed/$key"
     fi
     success "$step passed ($took)"
