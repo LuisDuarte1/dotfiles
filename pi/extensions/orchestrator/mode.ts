@@ -1,6 +1,7 @@
 export const MODE_ENTRY = "orchestrator-mode";
 export const GOAL_ENTRY = "orchestrator-goal";
-export const OPUS_COMPACT_AT = 300_000;
+export const COMPACT_AT = 300_000;
+const COMPACTS_EARLY = /claude-opus|gemini-4-neon/;
 
 interface Entry {
 	type: string;
@@ -29,12 +30,12 @@ export function goalText(goal: string): string {
 	].join("\n\n");
 }
 
-// Each orchestrator turn re-reads the whole context, and Opus would only compact near 935k. Other
-// models keep pi's own limit, which for them is already lower.
+// Each orchestrator turn re-reads the whole context, and models with a window of a million tokens
+// would only compact when it is nearly full. Other models keep pi's own limit.
 export function compactLimit(modelId: string | undefined, env: NodeJS.ProcessEnv = process.env): number | undefined {
 	const override = Number(env.PI_ORCHESTRATOR_COMPACT_AT);
 	if (override > 0) return override;
-	return modelId && /claude-opus/.test(modelId) ? OPUS_COMPACT_AT : undefined;
+	return modelId && COMPACTS_EARLY.test(modelId) ? COMPACT_AT : undefined;
 }
 
 export const COMPACT_INSTRUCTIONS = [

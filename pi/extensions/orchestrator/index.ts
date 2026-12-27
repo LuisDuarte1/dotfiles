@@ -1,5 +1,5 @@
 // Orchestrator mode: /orchestrator turns this session into one that runs other agents. It adds the
-// rules, the `delegate` loop, earlier compaction on Opus, and results that arrive together.
+// rules, the `delegate` loop, earlier compaction on large models, and results that arrive together.
 
 import * as fs from "node:fs";
 import * as os from "node:os";
