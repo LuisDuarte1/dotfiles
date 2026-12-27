@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { after, test } from "node:test";
-import { expand } from "./brief.ts";
+import { editDraft, expand, MAX_ANSWER_TOKENS, MAX_BRIEF_TOKENS } from "./brief.ts";
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), "brief-"));
 after(() => fs.rmSync(root, { recursive: true }));
@@ -38,4 +38,41 @@ test("what cannot be quoted is refused, with every reason at once", () => {
 	);
 	assert.throws(() => expand(root, "  "), /it is empty/);
 	assert.throws(() => expand(root, "word ".repeat(50_000)), /about 69444 tokens, at most 60000/);
+});
+
+test("a custom token limit applies and too-long refusals list the largest quotes", () => {
+	fs.writeFileSync(path.join(root, "small.ts"), "x".repeat(500));
+	fs.writeFileSync(path.join(root, "big.ts"), "y".repeat(120_000));
+	const brief = expand(root, "Intro\n@@file small.ts\n@@file big.ts", MAX_BRIEF_TOKENS);
+	assert.ok(brief.tokens > MAX_ANSWER_TOKENS && brief.tokens < MAX_BRIEF_TOKENS);
+	assert.throws(
+		() => expand(root, "Intro\n@@file small.ts\n@@file big.ts", MAX_ANSWER_TOKENS),
+		(error: Error) => {
+			assert.match(error.message, /about \d+ tokens, at most 25000/);
+			assert.match(error.message, /Largest quotes:/);
+			const big = error.message.indexOf("line 3: big.ts:");
+			const small = error.message.indexOf("line 2: small.ts:");
+			assert.ok(big >= 0 && small > big, error.message);
+			return true;
+		},
+	);
+	for (let i = 1; i <= 12; i++) fs.writeFileSync(path.join(root, `q${i}.txt`), "quote ".repeat(20));
+	const many = Array.from({ length: 12 }, (_, i) => `@@file q${i + 1}.txt`).join("\n");
+	assert.throws(
+		() => expand(root, many, 10),
+		(error: Error) => {
+			assert.equal(error.message.match(/^  line \d+:/gm)?.length, 10);
+			return true;
+		},
+	);
+});
+
+test("editDraft drops and replaces lines by 1-based line number and rejects bad edits", () => {
+	assert.equal(editDraft("a\nb\nc\nd", { drop: [2], replace: [{ line: 4, text: "x\ny" }] }), "a\nc\nx\ny");
+	assert.throws(() => editDraft("a\nb", { drop: [0] }), /Invalid line 0/);
+	assert.throws(() => editDraft("a\nb", { drop: [5] }), /Invalid line 5/);
+	assert.throws(() => editDraft("a\nb", { replace: [{ line: 5, text: "x" }] }), /Invalid line 5/);
+	assert.throws(() => editDraft("a\nb", { drop: [1.5] }), /Invalid line 1\.5/);
+	assert.throws(() => editDraft("a\nb", { drop: [2], replace: [{ line: 2, text: "x" }] }), /both/);
+	assert.throws(() => editDraft("a\nb", { replace: [{ line: 1, text: "x" }, { line: 1, text: "y" }] }), /twice/);
 });

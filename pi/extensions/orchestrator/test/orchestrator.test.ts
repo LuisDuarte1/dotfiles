@@ -262,6 +262,28 @@ test("with the default flow the reasoner decides from a brief and from answers, 
 	}
 });
 
+test("scout answers have a 25000 token limit and hand_over can edit its last refused draft", async () => {
+	const { main, worktree, landed } = makeRepo("answers");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const root = path.dirname(await flowsDir(session));
+		const dir = worktree("big");
+		fs.writeFileSync(path.join(dir, "big.txt"), "word ".repeat(22_000));
+		assert.match(await say(session, delegate({ name: "big", goal: "BIGANSWER", worktree: dir, flow: "default" })), /\(scout\.brief > reasoner\.spec > implementer\.build > verify > reasoner\.judge > land\)/);
+		const { text, details } = await taskMessage(session, 0);
+		assert.equal(details.status, "landed", text);
+		assert.match(fs.readFileSync(path.join(root, "big", "brief-1.md"), "utf-8"), /big\.txt:1-1/);
+		const answers = fs.readFileSync(path.join(root, "big", "brief-2.md"), "utf-8");
+		assert.match(answers, /refused:yes/);
+		assert.match(answers, /app\.txt/);
+		assert.doesNotMatch(answers, /big\.txt/);
+		assert.notEqual(landed("big"), "");
+	} finally {
+		await session.close();
+	}
+});
+
 test("a scout that has read an area can be the start of a task", async () => {
 	const { main, worktree } = makeRepo("areas");
 	const session = open(main);

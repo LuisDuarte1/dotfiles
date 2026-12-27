@@ -37,10 +37,20 @@ function reply(model: string, content: AssistantMessage["content"], delayMs = 0)
 
 // Quotes a file in its brief and a command in its answers, so a test can tell what was copied when: the
 // length of the file is different before and after the change.
-function scout(users: string[]): AssistantMessage["content"] {
+function scout(users: string[], answered: string[]): AssistantMessage["content"] {
 	const last = users.at(-1) ?? "";
-	const worktree = /[Ww]orktree:? (\S+)/.exec(users.join("\n"))?.[1] ?? "";
+	const all = users.join("\n");
+	const worktree = /[Ww]orktree:? (\S+)/.exec(all)?.[1] ?? "";
 	if (!last.includes("hand")) return text(`read: ${last}`);
+	if (all.includes("BIGANSWER")) {
+		if (!last.includes("The reasoner asks")) return call("hand_over", { worktree, markdown: "The app.\n@@file big.txt\n@@file app.txt:1" });
+		if (answered.length === 0) return call("hand_over", { worktree, markdown: "Answer.\n@@file big.txt\n@@run wc -l app.txt" });
+		return call("hand_over", {
+			worktree,
+			drop: [2],
+			replace: [{ line: 1, text: `refused:${/at most 25000[^]*line 2: big\.txt/.test(answered.at(-1) ?? "") ? "yes" : "no"}` }],
+		});
+	}
 	return call("hand_over", { worktree, markdown: last.includes("The reasoner asks") ? "@@run wc -l app.txt" : "The app.\n@@file app.txt:1" });
 }
 
@@ -52,9 +62,9 @@ function reasoner(users: string[]): AssistantMessage["content"] {
 	const all = users.join("\n");
 	if (!all.includes("Write the spec")) return text(`read: ${last}`);
 	const goal = /# Goal\n\n(.*)/.exec(all)?.[1] ?? "";
-	if (goal.includes("CURIOUS") && !last.includes("Your scout answers")) return call("ask_scout", { questions: ["how long is it?"] });
+	if ((goal.includes("CURIOUS") || goal.includes("BIGANSWER")) && !last.includes("Your scout answers")) return call("ask_scout", { questions: ["how long is it?"] });
 	if (last.includes("Your scout answers") && all.includes("Judge it")) return text(`VERDICT: land\n## Why\n${/^\d+ app\.txt$/m.exec(last)?.[0]} after the change`);
-	if (last.includes("Your scout answers")) return text(spec(`${/1 start/.exec(all)?.[0]} in the brief, ${/^\d+ app\.txt$/m.exec(last)?.[0]} before the change`));
+	if (last.includes("Your scout answers")) return text(spec(`${/1 start/.exec(all)?.[0]} in the brief, ${/^\d+ app\.txt$/m.exec(last)?.[0]} before the change${/refused:\w+/.test(last) ? `, ${/refused:\w+/.exec(last)?.[0]}` : ""}`));
 	if (last.includes("Judge it")) {
 		if (goal.includes("TWICE")) {
 			if (!all.includes("app: second")) return text(spec(goal, "no: small", "next", "app: second"));
@@ -105,7 +115,7 @@ export default function (pi: ExtensionAPI) {
 			const users = messages.filter((x) => x.role === "user").map(textOf);
 			const answered = messages.slice(lastUser).filter((x) => x.role === "toolResult").map(textOf);
 			if (m.id === "reasoner") return reply(m.id, reasoner(users));
-			if (m.id === "scout") return reply(m.id, scout(users));
+			if (m.id === "scout") return reply(m.id, scout(users, answered));
 			if (m.id === "implementer") return reply(m.id, implementer(users, messages.filter((x) => x.role === "toolResult").map(textOf), answered.length));
 			const prompt = users.at(-1) ?? "";
 			if (/summar/i.test(prompt) && prompt.length > 300) return reply(m.id, text("## Summary\nkept"), 1_500);

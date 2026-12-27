@@ -6,15 +6,48 @@ import * as path from "node:path";
 export const ASK_SCOUT = "ask_scout";
 export const HAND_OVER = "hand_over";
 
-const MAX_TOKENS = 60_000;
+export const MAX_BRIEF_TOKENS = 60_000;
+export const MAX_ANSWER_TOKENS = 25_000;
 const CHARS_PER_TOKEN = 3.6;
 const MAX_RUN_LINES = 400;
 const RUN_TIMEOUT_MS = 120_000;
+const MAX_LARGEST_QUOTES = 10;
 
 export interface Brief {
 	text: string;
 	tokens: number;
 	quoted: number;
+}
+
+export interface DraftEdit {
+	drop?: number[];
+	replace?: { line: number; text: string }[];
+}
+
+// Edits a refused draft by its 1-based line numbers, so a scout that hit a size limit or a bad
+// directive does not have to send the whole text again.
+export function editDraft(draft: string, { drop = [], replace = [] }: DraftEdit): string {
+	const lines = draft.split("\n");
+	const bad = (line: number) => !Number.isInteger(line) || line < 1 || line > lines.length;
+	const dropped = new Set<number>();
+	for (const line of drop) {
+		if (bad(line)) throw new Error(`Invalid line ${line} in \`drop\`: your last draft has ${lines.length} lines.`);
+		dropped.add(line);
+	}
+	const replaced = new Map<number, string>();
+	for (const item of replace) {
+		if (bad(item.line)) throw new Error(`Invalid line ${item.line} in \`replace\`: your last draft has ${lines.length} lines.`);
+		if (dropped.has(item.line)) throw new Error(`Line ${item.line} is in both \`drop\` and \`replace\`.`);
+		if (replaced.has(item.line)) throw new Error(`Line ${item.line} appears twice in \`replace\`.`);
+		replaced.set(item.line, item.text);
+	}
+	return lines
+		.flatMap((line, index) => {
+			const number = index + 1;
+			if (dropped.has(number)) return [];
+			return replaced.has(number) ? [replaced.get(number) as string] : [line];
+		})
+		.join("\n");
 }
 
 const FILE = /^\s*@@file\s+(\S+?)(?::(\d+)(?:-(\d+))?)?\s*$/;
@@ -29,15 +62,18 @@ function block(title: string, text: string): string {
 
 // Turns a draft into the brief: code puts in every quote, so what the reasoner reads is what the file
 // or the command says. A model that types a quote shortens it or gets a number wrong, and nobody sees it.
-export function expand(root: string, draft: string): Brief {
+export function expand(root: string, draft: string, maxTokens = MAX_BRIEF_TOKENS): Brief {
 	const errors: string[] = [];
 	const parts: string[] = [];
 	const seen = new Set<string>();
+	const quotes: { line: number; title: string; tokens: number }[] = [];
 	let quoted = 0;
 	let fence: string | undefined;
-	const quote = (title: string, text: string) => {
-		parts.push(block(title, text));
+	const quote = (line: number, title: string, text: string) => {
+		const fenced = block(title, text);
+		parts.push(fenced);
 		quoted += text.length;
+		quotes.push({ line, title, tokens: Math.round(fenced.length / CHARS_PER_TOKEN) });
 	};
 
 	draft.split("\n").forEach((line, index) => {
@@ -79,21 +115,32 @@ export function expand(root: string, draft: string): Brief {
 				return;
 			}
 			for (const number of numbers) seen.add(`${full}:${number}`);
-			quote(`${name}:${first}-${last}`, numbers.map((number) => `${number} ${lines[number - 1]}`).join("\n"));
+			quote(index + 1, `${name}:${first}-${last}`, numbers.map((number) => `${number} ${lines[number - 1]}`).join("\n"));
 		} else if (run) {
 			const { stdout, stderr, status, error } = spawnSync("bash", ["-c", run[1]], { cwd: root, encoding: "utf-8", timeout: RUN_TIMEOUT_MS, maxBuffer: 32 * 1024 * 1024 });
 			const count = (stdout ?? "").trimEnd().split("\n").length;
 			if (error) errors.push(`${at}: ${error.message}: ${run[1]}`);
 			else if (!stdout.trim()) errors.push(`${at}: no output (status ${status}): ${run[1]} ${stderr.slice(0, 300)}`.trim());
 			else if (count > MAX_RUN_LINES) errors.push(`${at}: ${count} lines of output, at most ${MAX_RUN_LINES} are useful; narrow it down: ${run[1]}`);
-			else quote(`$ ${run[1]}`, stdout);
+			else quote(index + 1, `$ ${run[1]}`, stdout);
 		} else parts.push(line);
 	});
 
 	const text = parts.join("\n").trim();
 	const tokens = Math.round(text.length / CHARS_PER_TOKEN);
 	if (!text && errors.length === 0) errors.push("it is empty");
-	if (tokens > MAX_TOKENS) errors.push(`about ${tokens} tokens, at most ${MAX_TOKENS} are allowed; leave out what matters least`);
-	if (errors.length > 0) throw new Error(`Not handed over. Fix this and call it again with the whole text:\n${errors.map((error) => `- ${error}`).join("\n")}`);
+	if (tokens > maxTokens) {
+		const biggest = [...quotes]
+			.sort((a, b) => b.tokens - a.tokens)
+			.slice(0, MAX_LARGEST_QUOTES)
+			.map(({ line, title, tokens: size }) => `  line ${line}: ${title} (~${size} tokens)`);
+		const list = biggest.length > 0 ? ` Largest quotes:\n${biggest.join("\n")}` : "";
+		errors.push(`about ${tokens} tokens, at most ${maxTokens} are allowed; leave out what matters least.${list}`);
+	}
+	if (errors.length > 0) {
+		throw new Error(
+			`Not handed over. Fix this and call it again with \`markdown\`, or with \`drop\`/\`replace\` to edit your last draft:\n${errors.map((error) => `- ${error}`).join("\n")}`,
+		);
+	}
 	return { text, tokens, quoted: Math.round((100 * quoted) / text.length) };
 }
