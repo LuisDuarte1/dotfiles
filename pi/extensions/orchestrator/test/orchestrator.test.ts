@@ -216,15 +216,100 @@ test("a delegated change lands, and one message tells the orchestrator", async (
 	try {
 		await command(session, "/orchestrator");
 		const dir = worktree("speed");
-		assert.match(await say(session, delegate({ name: "speed", goal: "make it fast", worktree: dir })), /^saw: Started "speed" at the spec step/);
+		assert.match(await say(session, delegate({ name: "speed", goal: "make it fast", worktree: dir })), /^saw: Started "speed" with flow "direct" \(reasoner\.spec > implementer\.build > verify > reasoner\.judge > land\) at the spec step/);
 		const { text, details } = await taskMessage(session, 0);
 		assert.equal(details.status, "landed", text);
-		assert.match(text, /^Task "speed" landed as [0-9a-f]+: app: change it[^]*saw the measurement[^]*check passed[^]*test passed[^]*measure passed[^]*1 spec, \$0\.0[45]\.[^]*- add a hit counter$/);
+		assert.match(text, /^Task "speed" landed as [0-9a-f]+: app: change it[^]*saw the measurement[^]*check passed[^]*test passed[^]*measure passed[^]*flow `direct` \(reasoner with read, bash, grep, find, ls\), 1 spec, \$0\.0[45] \(\w+ \$0\.02, \w+ \$0\.02\)\.[^]*- add a hit counter$/);
 		assert.equal(landed("speed"), git(dir, "rev-parse", "HEAD"));
 		assert.equal(git(dir, "log", "-1", "--format=%B"), "app: change it\n\nBecause.");
 		assert.equal(session.events.filter(isTask).length, 1);
 		const spent = session.events.filter((e) => e.type === "entry_appended" && e.entry?.kind === "subagent");
 		assert.equal(spent.length, 3, "each agent run counts towards the session's cost");
+	} finally {
+		await session.close();
+	}
+});
+
+const flowsDir = async (session: RpcSession) => {
+	const dir = /Flows: (\S+)\/<name>\.js/.exec(await say(session, "files?"))?.[1];
+	assert.ok(dir);
+	fs.mkdirSync(dir, { recursive: true });
+	return dir;
+};
+const SECOND = 'const { text } = await agent("reasoner", { as: "second", model: args.second }).ask(`look at ${task.name}`);';
+
+test("an orchestrator can write its own flow, and a wrong one is refused before anything runs", async () => {
+	const { main, worktree, landed } = makeRepo("flows");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const dir = await flowsDir(session);
+		const flow = `const reasoner = agent("reasoner", { tools: ["read"] }), implementer = agent("implementer");
+await implementer.build(await reasoner.spec());
+const work = await verify({ repair: implementer, measure: false });
+${SECOND}
+await land(await reasoner.judge({ ...work, notes: text }));`;
+		fs.writeFileSync(path.join(dir, "quick.js"), flow);
+		fs.writeFileSync(path.join(dir, "typo.js"), flow.replace("implementer.build", "implementer.biuld"));
+		fs.writeFileSync(path.join(dir, "nobody.js"), 'await agent("nobody").ask("hello");');
+		const start = (args: Record<string, unknown>) => say(session, delegate({ name: "own", goal: "make it fast", worktree: path.join(path.dirname(main), "own"), ...args }));
+		worktree("own");
+		assert.match(await start({ flow: "typo" }), /Flow "typo" was not started\. The flow broke at line 2: implementer\.biuld is not a function/);
+		assert.match(await start({ flow: "missing" }), /There is no flow "missing"[^]*Known: [^]*quick[^]*direct/);
+		assert.match(await start({ flow: "nobody" }), /There is no agent "nobody"\. Known: [^]*reasoner/);
+		assert.match(await start({ flow: "quick", args: { second: "fake/none" } }), /Unknown model "fake\/none" for second/);
+		assert.match(await start({ flow: "quick", args: { secnd: "fake/reasoner" } }), /does not use these args: secnd/);
+		assert.match(await say(session, "script:return (await tools.tasks({})).tasks.length;"), /saw: [^]*0/);
+
+		assert.match(await start({ flow: "quick", args: { second: "fake/reasoner" } }), /with flow "quick" \(reasoner\.spec > implementer\.build > verify > second\.ask > reasoner\.judge > land\)/);
+		const { text, details } = await taskMessage(session, 0);
+		assert.equal(details.status, "landed", text);
+		assert.match(text, /saw no measurement[^]*flow `quick` \(reasoner with read; second on fake\/reasoner\)[^]*second \$0\.01/);
+		assert.notEqual(landed("own"), "");
+	} finally {
+		await session.close();
+	}
+});
+
+test("the flow of a waiting task can get another step", async () => {
+	const { main, worktree } = makeRepo("edited");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const root = path.dirname(await flowsDir(session));
+		await say(session, delegate({ name: "late", goal: "ASK", worktree: worktree("late") }));
+		assert.match((await taskMessage(session, 0)).text, /There is no hit rate/);
+		const copy = path.join(root, "late", "flow.js");
+		const line = "const verdict = await reasoner.judge(work);";
+		const before = fs.readFileSync(copy, "utf-8");
+		fs.writeFileSync(copy, before.replace(line, "oops("));
+		assert.match(await say(session, delegate({ name: "late", answer: "93%" })), /was not started\. The flow broke/);
+		fs.writeFileSync(copy, before.replace(line, `${SECOND} const verdict = await reasoner.judge({ ...work, notes: text });`));
+		assert.match(await say(session, delegate({ name: "late", answer: "93%", args: { second: "fake/reasoner" } })), /verify > second\.ask > reasoner\.judge/);
+		const { text, details } = await taskMessage(session, 1);
+		assert.equal(details.status, "landed", text);
+		const names = JSON.parse(fs.readFileSync(path.join(root, "late", "journal.json"), "utf-8")).map((entry: { name: string }) => entry.name);
+		assert.deepEqual(names, ["reasoner.spec", "implementer.build", "verify", "second.ask", "reasoner.judge"]);
+	} finally {
+		await session.close();
+	}
+});
+
+test("a task from before flows goes on in the old loop, and its reasoner can still read", async () => {
+	const { main, worktree } = makeRepo("before");
+	const session = open(main);
+	try {
+		await command(session, "/orchestrator");
+		const root = path.dirname(await flowsDir(session));
+		const old = { version: 1, name: "old", goal: "make it fast", worktree: worktree("old"), status: "running", step: "spec", attempts: { check: 0, spec: 0, revise: 0 }, committed: false, results: [], steers: [], followUps: [], cost: 0, startedAt: 1, stepAt: 1, history: [] };
+		fs.mkdirSync(path.join(root, "old"), { recursive: true });
+		fs.writeFileSync(path.join(root, "old", "task.json"), JSON.stringify(old));
+		assert.match(await say(session, delegate({ name: "old", flow: "direct" })), /started before there were flows/);
+		assert.match(await say(session, delegate({ name: "old" })), /^saw: Continuing "old" at the spec step/);
+		const { text, details } = await taskMessage(session, 0);
+		assert.equal(details.status, "landed", text);
+		const runs = session.events.filter((e) => e.type === "entry_appended" && e.entry?.customType === "subagent-run").map((e) => e.entry.data.details);
+		assert.deepEqual(runs.map((run) => [run.agent, run.thread.tools?.includes("bash")]), [["reasoner", true], ["implementer", undefined], ["reasoner", true]]);
 	} finally {
 		await session.close();
 	}

@@ -44,6 +44,7 @@ Options:
                        With --push: replaces the message of the last commit
   --amend              Put new edits into the last commit instead of a new one,
                        if that commit is yours and not on the base yet
+  --no-measure         Prepare without the measurement
   --logs DIR           Where the output of each step goes
   --push               Push instead of prepare
   -h, --help           Show this help
@@ -57,13 +58,14 @@ Examples:
 HELP
 }
 
-dir="$PWD" base="" message="" amend=0 logs="" push=0
+dir="$PWD" base="" message="" amend=0 logs="" push=0 measure=1
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --dir)          dir="$2"; shift 2 ;;
         --base)         base="$2"; shift 2 ;;
         --message-file) message=$(readlink -f "$2"); shift 2 ;;
         --amend)        amend=1; shift ;;
+        --no-measure)   measure=0; shift ;;
         --logs)         logs="$2"; shift 2 ;;
         --push)         push=1; shift ;;
         --help|-h)      show_help; exit 0 ;;
@@ -171,7 +173,7 @@ if [[ "$push" -eq 0 ]]; then
     rebase
     step check 12
     step test 13
-    step measure 14
+    if [[ "$measure" -eq 1 ]]; then step measure 14; fi
     success "$branch is ready at $(git rev-parse --short HEAD), on $base $(git rev-parse --short "$base")"
     exit 0
 fi

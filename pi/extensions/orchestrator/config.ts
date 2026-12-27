@@ -11,6 +11,8 @@ export interface RepoConfig {
 	slots?: number;
 	measureSlots?: number;
 	commitFlags?: string;
+	flow?: string;
+	args?: Record<string, unknown>;
 }
 
 export const configPath = (agentDir: string, repo: string) => path.join(agentDir, "orchestrator.d", `${repo}.json`);
@@ -31,6 +33,8 @@ export function readConfig(file: string): RepoConfig | undefined {
 	for (const key of ["check", "base"] as const) {
 		if (typeof config?.[key] !== "string" || !config[key].trim()) throw new Error(`${file}: \`${key}\` must be a command or branch`);
 	}
+	if (config.flow !== undefined && typeof config.flow !== "string") throw new Error(`${file}: \`flow\` must be the name of a flow`);
+	if (config.args !== undefined && (typeof config.args !== "object" || config.args === null || Array.isArray(config.args))) throw new Error(`${file}: \`args\` must be an object`);
 	return config;
 }
 
@@ -49,7 +53,7 @@ export function setupText(file: string, cwd: string): string {
 			"- `test`: the tests that must pass before a push, scoped to the change if possible.",
 			"- `measure`: a benchmark or similar, if the project has one.",
 			"- `base` (required): the branch work lands on, such as `origin/main`.",
-			"- `push`: the remote to push branches to (default `origin`). `commitFlags`: extra flags such as `-s`. `slots`: how many checks and tests may run at once here (default 3), and `measureSlots` how many measurements (default 1; more only if they do not disturb each other, as on remote machines).",
+			"- `push`: the remote to push branches to (default `origin`). `commitFlags`: extra flags such as `-s`. `slots`: how many checks and tests may run at once here (default 3), and `measureSlots` how many measurements (default 1; more only if they do not disturb each other, as on remote machines). `flow` and `args`: the flow that tasks run by default, only if the user wants another one.",
 		].join("\n"),
 		"Then run each command once in a worktree, in the background, with `orch-check --dir <worktree> --step <check|test|measure>`. Fix the config until they work, and show the user the config and how long each step took. Ask only what you cannot find out.",
 	].join("\n\n");

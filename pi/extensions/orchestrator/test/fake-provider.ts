@@ -49,7 +49,7 @@ function reasoner(users: string[]): AssistantMessage["content"] {
 			const commits = last.match(/^- [0-9a-f]+ app: /gm)?.length;
 			return text(`VERDICT: land\n## Why\nsaw ${commits} commits and ${/\+change-1\n\+change-2/.test(last) ? "both changes" : "one change"}`);
 		}
-		if (goal.includes("ASK")) return text("VERDICT: ask\n## Question\nThere is no hit rate.");
+		if (goal.includes("ASK") && !last.includes("The orchestrator answers")) return text("VERDICT: ask\n## Question\nThere is no hit rate.");
 		return text(`VERDICT: land\n## Why\nsaw ${/## measure: passed/.test(last) ? "the measurement" : "no measurement"}\n## Follow-ups\n- add a hit counter`);
 	}
 	if (last.includes("The orchestrator answers")) return text("VERDICT: land\n## Why\nanswered");

@@ -1,9 +1,12 @@
+// The loop of tasks that started before flows. It stays until those are done; new tasks run in
+// steps.ts, which shares the task, its prompts and its report with this file.
+import type { AgentSpec } from "./flow.ts";
 import { type Build, parseBuild, parseReply, type Reply, type Verdict } from "./reply.ts";
 
 export type Step = "spec" | "build" | "check" | "test" | "judge" | "land";
 export type Status = "running" | "waiting" | "landed" | "stopped" | "failed";
 export type Role = "reasoner" | "implementer";
-export type Wait = "review" | "question" | "limit";
+export type Wait = "review" | "question" | "limit" | "runs";
 
 export interface StepResult {
 	step: string;
@@ -16,7 +19,7 @@ export interface StepResult {
 // Saved as JSON after every step, so a task that a restart interrupted goes on where it was;
 // fields may be added, but one that changes its meaning needs a new version.
 export interface Task {
-	version: 1;
+	version: 1 | 2;
 	name: string;
 	goal: string;
 	context?: string;
@@ -24,7 +27,7 @@ export interface Task {
 	base?: string;
 	from?: string;
 	status: Status;
-	step: Step;
+	step: string;
 	waiting?: { for: Wait; during: "spec" | "judge"; text: string };
 	spec?: { number: number; file: string; text: string; commit: string };
 	note?: string;
@@ -33,7 +36,7 @@ export interface Task {
 	// Finished commits below the one the current spec is for, and the session rules each role has seen;
 	// both are missing in tasks that an older version saved.
 	finished?: number;
-	rulesSent?: Partial<Record<Role, string>>;
+	rulesSent?: Record<string, string>;
 	interrupted?: boolean;
 	results: StepResult[];
 	report?: string;
@@ -47,6 +50,17 @@ export interface Task {
 	startedAt: number;
 	stepAt: number;
 	history: string[];
+	// Version 2, a task that runs a flow: which one, where in it the task is, and what its steps know.
+	// `verified` and `approved` say which commit was tested, and which one a reasoner wants to land.
+	flow?: { name: string; args: Record<string, unknown>; agents: AgentSpec[] };
+	at?: string;
+	pending?: "revise" | "next";
+	accepted?: boolean;
+	verified?: { commit: string; failed: string[] };
+	approved?: string;
+	unread?: string;
+	runs?: number;
+	costs?: Record<string, number>;
 }
 
 export interface AgentResult {
@@ -93,9 +107,11 @@ export function newTask(init: Pick<Task, "name" | "goal" | "worktree"> & Partial
 	};
 }
 
-const quote = (text: string) => `\n\n${text.trim()}\n`;
+export const quote = (text: string) => `\n\n${text.trim()}\n`;
 
-function specPrompt(task: Task, deps: Deps): string {
+type Texts = Pick<Deps, "commands" | "checkCommand" | "rules">;
+
+export function specPrompt(task: Task, deps: Texts): string {
 	if (task.note) return task.note;
 	return [
 		"Write the spec for this task. Reply with `VERDICT: spec`, or `ask` or `stop`.",
@@ -107,7 +123,7 @@ function specPrompt(task: Task, deps: Deps): string {
 		.join("\n\n");
 }
 
-function buildPrompt(task: Task, deps: Deps): string {
+export function buildPrompt(task: Task, deps: Texts): string {
 	const check = `Check command: \`${deps.checkCommand(task)}\``;
 	if (task.note) return `${task.note}\n\n${check}`;
 	const earlier = (task.spec?.number ?? 1) > 1 ? " It replaces the earlier spec; your earlier edits are still in the worktree." : "";
@@ -115,7 +131,7 @@ function buildPrompt(task: Task, deps: Deps): string {
 	return `Carry out this spec in the worktree ${task.worktree}.${again}\n\n${check}\n\n${task.spec?.text}`;
 }
 
-function judgePrompt(task: Task, diff: string): string {
+export function judgePrompt(task: Task, diff: string, notes?: string): string {
 	if (task.note) return task.note;
 	const results = task.results
 		.map((r) => `## ${r.step}: ${r.code === 0 ? "passed" : `FAILED (status ${r.code})`} in ${r.seconds}s${r.log ? `, full output: ${r.log}` : ""}\n\n${r.output.trim() || "(no output)"}`)
@@ -127,6 +143,7 @@ function judgePrompt(task: Task, diff: string): string {
 		`# Results\n\n${results || "(nothing ran)"}`,
 		`# The implementer's report\n\n${task.report || "(none)"}`,
 		steers,
+		notes?.trim() ? `# Notes from others who looked at it\n\n${notes.trim()}` : undefined,
 	]
 		.filter(Boolean)
 		.join("\n\n");
@@ -147,7 +164,7 @@ function wait(task: Task, deps: Deps, reason: Wait, during: "spec" | "judge", te
 	deps.save(task);
 }
 
-function end(task: Task, deps: Deps, status: "landed" | "stopped" | "failed", why: string): void {
+export function end(task: Task, deps: Pick<Deps, "save" | "now">, status: "landed" | "stopped" | "failed", why: string): void {
 	task.status = status;
 	task.why = why;
 	task.stepAt = deps.now();
@@ -156,7 +173,7 @@ function end(task: Task, deps: Deps, status: "landed" | "stopped" | "failed", wh
 
 // Every agent gets the session's rules with its first prompt, and again with the next one after they
 // changed, so a rule the user gives now also reaches the tasks that are already running.
-function newRules(task: Task, deps: Deps, role: Role): string {
+export function newRules(task: Task, deps: Texts, role: string): string {
 	const rules = deps.rules().trim();
 	const sent = task.rulesSent?.[role] ?? "";
 	if (rules === sent) return "";
@@ -242,13 +259,17 @@ function checkFailed(task: Task, deps: Deps, output: string): void {
 	if (task.attempts.check > LIMITS.check) {
 		return respec(task, deps, `The implementer could not get your spec through the check in ${LIMITS.check} attempts. The last errors:${quote(output)}`);
 	}
-	go(task, deps, "build", `The check still fails. Fix this, and nothing else:${quote(output)}`);
+	go(task, deps, "build", retryNote(output));
 }
 
-function conflicted(task: Task, deps: Deps, output: string): void {
+export const retryNote = (output: string) => `The check still fails. Fix this, and nothing else:${quote(output)}`;
+
+export function conflictNote(task: Task, output: string): string {
 	const files = `Rebasing your change onto the newest base stopped at a conflict:${quote(output)}`;
-	go(task, deps, "build", `${files}\nThe conflict markers are in the files in ${task.worktree}. Edit them so that both sides keep their intent, and remove the markers. Do not run git; the rebase continues by itself when you are done.`);
+	return `${files}\nThe conflict markers are in the files in ${task.worktree}. Edit them so that both sides keep their intent, and remove the markers. Do not run git; the rebase continues by itself when you are done.`;
 }
+
+const conflicted = (task: Task, deps: Deps, output: string) => go(task, deps, "build", conflictNote(task, output));
 
 async function checkStep(task: Task, deps: Deps): Promise<void> {
 	const result = await deps.check(task);
@@ -314,7 +335,7 @@ const STEPS: Record<Step, (task: Task, deps: Deps) => Promise<void>> = {
 export async function run(task: Task, deps: Deps): Promise<Task> {
 	while (task.status === "running") {
 		try {
-			await STEPS[task.step](task, deps);
+			await STEPS[task.step as Step](task, deps);
 		} catch (error) {
 			end(task, deps, "failed", `The ${task.step} step broke: ${error instanceof Error ? error.message : String(error)}`);
 		}
@@ -357,6 +378,24 @@ const duration = (ms: number) => {
 	return minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)}h ${minutes % 60}m`;
 };
 
+// Whether a variation is worth it only shows in what it costs, so the flow, every model and tool list
+// that it sets, and the cost of each agent are always named together.
+function flowText({ flow }: Task): string {
+	if (!flow) return "";
+	const set = flow.agents
+		.filter((agent) => agent.model || agent.tools)
+		.map((agent) => `${agent.as ?? agent.role}${agent.model ? ` on ${agent.model}` : ""}${agent.tools ? ` with ${agent.tools.join(", ")}` : ""}`);
+	return `flow \`${flow.name}\`${set.length > 0 ? ` (${set.join("; ")})` : ""}, `;
+}
+
+const costText = ({ costs }: Task) =>
+	costs && Object.keys(costs).length > 1
+		? ` (${Object.entries(costs)
+				.sort((a, b) => b[1] - a[1])
+				.map(([name, cost]) => `${name} $${cost.toFixed(2)}`)
+				.join(", ")})`
+		: "";
+
 // The one message the orchestrator gets about a task. The follow-ups come last, where they are not
 // overlooked, because it has to decide on each of them.
 export function reportText(task: Task, now: number): string {
@@ -370,6 +409,9 @@ export function reportText(task: Task, now: number): string {
 		lines.push(`Task "${task.name}" waits for your review of its spec: ${task.waiting.text}`);
 		lines.push(`${task.spec?.text}`);
 		lines.push(`Accept it with ${call("accept: true")}, or say what to change with ${call('answer: "..."')}.`);
+	} else if (task.waiting?.for === "runs") {
+		lines.push(`Task "${task.name}" is paused during the ${task.step} step. ${task.waiting.text}`);
+		lines.push(`Let it go on with ${call("accept: true")}, tell the reasoner what to change with ${call('answer: "..."')}, or change its flow first.`);
 	} else if (task.waiting) {
 		const what = task.waiting.for === "question" ? "is paused: the reasoner cannot decide." : "is paused: it used up its attempts.";
 		lines.push(`Task "${task.name}" ${what}\n\n${task.waiting.text}`);
@@ -381,7 +423,7 @@ export function reportText(task: Task, now: number): string {
 	}
 	const ran = task.results.map((r) => `${r.step} ${r.code === 0 ? "passed" : "failed"} (${r.seconds}s)`).join(", ");
 	const rounds = task.spec ? `${task.spec.number} spec${task.spec.number === 1 ? "" : "s"}` : "no spec";
-	lines.push(`${ran ? `Last results: ${ran}. ` : ""}Took ${duration(now - task.startedAt)}, ${rounds}, $${task.cost.toFixed(2)}.`);
+	lines.push(`${ran ? `Last results: ${ran}. ` : ""}Took ${duration(now - task.startedAt)}, ${flowText(task)}${rounds}, $${task.cost.toFixed(2)}${costText(task)}.`);
 	if (task.followUps.length > 0) {
 		lines.push(`The reasoner's follow-ups. Decide on each one: start it now, keep it for later, or drop it with a reason.\n\n${task.followUps.join("\n")}`);
 		task.followUps = [];

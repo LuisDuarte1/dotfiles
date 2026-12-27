@@ -31,6 +31,7 @@ the origin URL with dashes (github.com-owner-name). Keys:
            the changed files; the command is skipped when none match.
   check    Compile and lint.            test      The tests.
   measure  Benchmarks or similar.       base      Branch the work lands on.
+  flow     Default flow of delegated tasks, and args: what it gets.
   slots    Commands that may run at once in this repo (default 3).
   measureSlots  Measurements that may run at once (default 1).
 A check or test that passed is not run again for the same code, base and

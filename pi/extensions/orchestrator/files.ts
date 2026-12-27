@@ -1,6 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { SHIPPED } from "./flow.ts";
 
 const MAX_RULES = 12_000;
 const WATCHER = path.join(path.dirname(fs.realpathSync(fileURLToPath(import.meta.url))), "watch.js");
@@ -24,6 +25,7 @@ export function filesText(root: string): string {
 		"Files of this session:",
 		`- Notes: ${notesFile(root)}. Yours: state, decisions, open follow-ups, promises, the watcher's limits, next steps. Keep it short and current, and read it after a compaction.`,
 		`- Rules: ${rulesFile(root)}. What the user decides about how this session works, one list item each. Every agent of a task gets this file by itself with its next prompt; other subagents need its path in their task.`,
+		`- Flows: ${path.join(root, "flows")}/<name>.js, yours to write; those in ~/.pi/agent/orchestrator.d/flows/ are for every session, and ${SHIPPED} has the ones that ship, with a README on how to write one.`,
 		`- Starter for the watcher of rule 12: ${WATCHER}. Run it in the background like this, with your own limits:`,
 		"```js",
 		'// @options: {"defer": true, "timeout_ms": 86400000}',

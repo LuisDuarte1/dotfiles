@@ -251,6 +251,16 @@ test("a push with a message rewords the last commit, but never somebody else's",
 	assert.equal(git(work, "log", "-1", "--format=%s"), "theirs");
 });
 
+test("prepare can leave out the measurement", async () => {
+	const { work, run, message, ready } = repo({ measure: "echo measured; false" });
+	await ready;
+	write(work, "app.txt", "one\nTWO\nthree\n");
+	const { code, out } = await run("orch-land", ["--message-file", message, "--no-measure"]);
+	assert.equal(code, 0, out);
+	assert.match(out, /check passed/);
+	assert.doesNotMatch(out, /measure/);
+});
+
 test("each failing step has its own exit status", async () => {
 	for (const [step, code] of [["check", 12], ["test", 13], ["measure", 14]] as const) {
 		const { work, run, message, ready } = repo({ [step]: "echo 'error: no'; false" });

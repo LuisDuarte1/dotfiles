@@ -4,7 +4,9 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { RepoConfig } from "./config.ts";
 import { describeConfig } from "./config.ts";
-import { type AgentResult, type Deps, LAND, type Role, type StepResult, type Task } from "./loop.ts";
+import type { AgentSpec } from "./flow.ts";
+import { type AgentResult, LAND, type StepResult, type Task } from "./loop.ts";
+import { type FlowDeps, nameOf } from "./steps.ts";
 
 // The scripts belong to this checkout, so a task runs the version that matches this code even
 // where ~/.local/bin is not on PATH.
@@ -98,16 +100,18 @@ export interface DepsInit {
 	live: Live;
 	dir: string;
 	config: RepoConfig;
-	callAgent(role: Role, prompt: string): Promise<AgentResult>;
+	callAgent(agent: AgentSpec, prompt: string): Promise<AgentResult>;
 	rules(): string;
 	save(task: Task): void;
 }
 
-export function agentName(task: Task, role: Role): string {
-	return role === "reasoner" ? task.name : `${task.name}-impl`;
+export function agentName(task: Task, agent: AgentSpec): string {
+	const name = nameOf(agent);
+	if (name === "reasoner") return task.name;
+	return `${task.name}-${name === "implementer" ? "impl" : name}`;
 }
 
-export function createDeps({ live, dir, config, callAgent, rules, save }: DepsInit): Deps {
+export function createDeps({ live, dir, config, callAgent, rules, save }: DepsInit): FlowDeps {
 	const { signal } = live.controller;
 	const logs = path.join(dir, "logs");
 	fs.mkdirSync(logs, { recursive: true });
@@ -127,16 +131,17 @@ export function createDeps({ live, dir, config, callAgent, rules, save }: DepsIn
 		}
 	};
 	return {
-		agent: (_task, role, prompt) => callAgent(role, prompt),
+		agent: (_task, agent, prompt) => callAgent(agent, prompt),
+		head,
 		async check(task) {
 			const log = path.join(logs, "check.log");
 			const ran = await script("check.log", CHECK, ["--dir", task.worktree, ...base(task), "--log", log], task);
 			return { step: "check", code: ran.code, seconds: ran.seconds, output: tail(ran.output, MAX_OUTPUT), log };
 		},
-		async prepare(task) {
+		async prepare(task, { measure } = {}) {
 			const message = path.join(dir, "commit.txt");
 			fs.writeFileSync(message, `${task.spec?.commit ?? task.goal}\n`);
-			const args = ["--dir", task.worktree, ...base(task), "--message-file", message, "--logs", logs, ...(task.committed ? ["--amend"] : [])];
+			const args = ["--dir", task.worktree, ...base(task), "--message-file", message, "--logs", logs, ...(task.committed ? ["--amend"] : []), ...(measure === false ? ["--no-measure"] : [])];
 			const ran = await script("test.log", LAND_SCRIPT, args, task);
 			return { code: ran.code, output: tail(ran.output, MAX_OUTPUT), results: stepResults(ran.output, logs), commit: await head(task) };
 		},
@@ -195,6 +200,8 @@ export function describeTask(task: Task, now: number) {
 		worktree: task.worktree,
 		specs: task.spec?.number ?? 0,
 		cost: Number(task.cost.toFixed(4)),
+		costs: task.costs,
+		flow: task.flow?.name,
 	};
 }
 

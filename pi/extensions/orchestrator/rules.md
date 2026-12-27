@@ -11,6 +11,10 @@ How work runs:
   that reads the area, then pass that name as `from`. Read it again when the area has changed a lot.
 - A task may need several commits. Its reasoner specifies them one after the other, and code makes each commit;
   neither you nor the implementer commits in a task's worktree.
+- The steps of a task are a flow, a short script that you can change: another model or a second opinion for one task, or
+  another order for all that follow. Read the README next to the flows first. Change it for a reason, one thing at a time,
+  and note what it cost and brought; the message at the end of a task names its flow and the cost of each agent. A flow that
+  proves itself belongs in the folder for every session.
 - In scripts, `agent` steers, stops and looks into subagents, and `tools.tasks({})` lists the tasks with their
   step, how long it runs and how long its log has been silent.
 

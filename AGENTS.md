@@ -56,7 +56,8 @@ All overlay paths are optional; with none present everything behaves as standalo
 | `pi.events` `auto-retry:{scheduled,retrying,reset}` | `auto-retry` extension | `scheduled` carries `waitFor(promise)` so a listener can prepare the retried request |
 | `pi.events` `codemode:globals` | `codemode-defer` extension | At session start, `register(name, code)` puts one line of code, which sets a property of `globalThis`, in front of every script |
 | `pi.events` `deferred:deliver` | `subagent` and `codemode-defer` extensions | `{ message, taken }` before a deferred result is sent; a listener that sets `taken` sends the message itself (the `orchestrator` extension does, to deliver results together) |
-| `~/.pi/agent/orchestrator.d/<repo>.json` | `orch-check`, `orch-land`, `orchestrator` extension | A repo's format, check, test and measure commands, base branch and push remote; written by `/orchestrator` on first use, keys in `orch-check --help` |
+| `~/.pi/agent/orchestrator.d/<repo>.json` | `orch-check`, `orch-land`, `orchestrator` extension | A repo's format, check, test and measure commands, base branch, push remote and default flow; written by `/orchestrator` on first use, keys in `orch-check --help` |
+| `~/.pi/agent/orchestrator.d/flows/*.js` | `orchestrator` extension | Flows for every session; one with the name of a shipped flow replaces it. See `pi/extensions/orchestrator/flows/README.md` |
 | `pi.events` `jobs:running` | `inhibit` extension | `{ source, running }`: a source's count of work running outside a turn; the sleep lock holds while any source is above 0 |
 | `~/.local/share/dotfiles` | `home-manager/` | Link to this checkout, made by `install.sh`, so the checkout can live anywhere |
 

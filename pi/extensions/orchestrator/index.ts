@@ -14,12 +14,15 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
+import { discoverAgents } from "../subagent/agents.ts";
 import { configPath, describeConfig, readConfig, type RepoConfig, setupText } from "./config.ts";
 import { filesText, readRules } from "./files.ts";
+import { type AgentSpec, findFlow, flowDirs, type JournalEntry, rehearse } from "./flow.ts";
 import { Inbox, type Message } from "./inbox.ts";
-import { type AgentResult, newTask, reportText, resume, run, type Role, type Task } from "./loop.ts";
+import { type AgentResult, type Deps, newTask, reportText, resume, run, type Task } from "./loop.ts";
 import { COMPACT_INSTRUCTIONS, compactLimit, GOAL_ENTRY, goalOf, goalText, MODE_ENTRY, modeOf } from "./mode.ts";
 import { agentName, answerOf, createDeps, describeLive, describeTask, type Live, repoId } from "./runtime.ts";
+import { continueTask, type FlowDeps, nameOf, runTask } from "./steps.ts";
 
 const DELIVER_EVENT = "deferred:deliver";
 const JOBS_EVENT = "jobs:running";
@@ -27,6 +30,9 @@ const TASK_MESSAGE = "orchestrator-task";
 const STATUS_KEY = "orchestrator";
 const TOOLS = ["delegate", "tasks"];
 const NAME = /^[A-Za-z0-9][\w.-]{0,57}$/;
+const THREAD_NAME_MAX = 64;
+const DEFAULT_FLOW = "direct";
+const READING = ["read", "bash", "grep", "find", "ls"];
 const STATE_KEY = Symbol.for("pi.orchestrator.state");
 const STATE_VERSION = 1;
 const ROOT = path.join(process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"), "orchestrator", "sessions");
@@ -71,18 +77,56 @@ function loadTasks(root: string): Task[] {
 	for (const name of fs.existsSync(root) ? fs.readdirSync(root) : []) {
 		try {
 			const task: Task = JSON.parse(fs.readFileSync(path.join(root, name, "task.json"), "utf-8"));
-			if (task.version === 1) tasks.push(task);
+			if (task.version === 1 || task.version === 2) tasks.push(task);
 		} catch {}
 	}
 	return tasks.sort((a, b) => a.startedAt - b.startedAt);
 }
 
-function saveTask(root: string, task: Task): void {
-	const file = path.join(root, task.name, "task.json");
+function saveJson(file: string, value: unknown): void {
 	fs.mkdirSync(path.dirname(file), { recursive: true });
-	fs.writeFileSync(`${file}.tmp`, JSON.stringify(task, null, 1));
+	fs.writeFileSync(`${file}.tmp`, JSON.stringify(value, null, 1));
 	fs.renameSync(`${file}.tmp`, file);
 }
+
+const saveTask = (root: string, task: Task) => saveJson(path.join(root, task.name, "task.json"), task);
+
+// Each task runs its own copy of its flow, so an edit of the original never changes a running task,
+// and the orchestrator can change this one task by editing the copy.
+const flowFile = (root: string, name: string) => path.join(root, name, "flow.js");
+const journalFile = (root: string, name: string) => path.join(root, name, "journal.json");
+
+function loadJournal(root: string, name: string): JournalEntry[] {
+	try {
+		return JSON.parse(fs.readFileSync(journalFile(root, name), "utf-8"));
+	} catch {
+		return [];
+	}
+}
+
+// Everything that can be wrong with a flow and is known before it starts is said here, because later
+// it would only show after a spec has been paid for.
+async function examine(ctx: ExtensionContext, name: string, code: string, args: Record<string, unknown>, task: Task): Promise<{ steps: string[]; agents: AgentSpec[] }> {
+	const refuse = (why: string) => new Error(`Flow "${name}" was not started. ${why}`);
+	const { steps, agents } = await rehearse(code, args, { name: task.name, goal: task.goal, context: task.context, worktree: task.worktree, from: task.from }).catch((error) => {
+		throw refuse((error as Error).message);
+	});
+	const files = discoverAgents(ctx.cwd);
+	for (const agent of agents) {
+		if (!files.some((file) => file.name === agent.role)) throw refuse(`There is no agent "${agent.role}". Known: ${files.map((file) => file.name).join(", ")}.`);
+		const [provider, ...model] = (agent.model ?? "").split("/");
+		if (agent.model && !ctx.modelRegistry.find(provider, model.join("/"))) throw refuse(`Unknown model "${agent.model}" for ${nameOf(agent)}; use an exact provider/model-id.`);
+		if (agentName(task, agent).length > THREAD_NAME_MAX) throw refuse(`"${agentName(task, agent)}" is too long for the name of a subagent; use a shorter task name.`);
+	}
+	return { steps, agents };
+}
+
+// Tasks from before flows have no steps to give a reasoner a brief, so theirs keeps on reading by
+// itself, whatever tools its agent file allows by the time the task goes on.
+const forLoop = (deps: FlowDeps): Deps => ({
+	...deps,
+	agent: (task, role, prompt) => deps.agent(task, role === "reasoner" ? { role, tools: READING, from: task.spec ? undefined : task.from } : { role }, prompt),
+});
 
 const textOf = (result: AgentToolResult<unknown>) => result.content.map((part) => (part.type === "text" ? part.text : "")).join("");
 
@@ -105,18 +149,19 @@ export default function orchestrator(pi: ExtensionAPI) {
 
 	// Every agent call goes through the subagent tool, so it shows up in /subagents and in `agent`,
 	// and can be steered or stopped there like any other.
-	const callAgent = async (ctx: ExtensionToolContext, live: Live, role: Role, prompt: string): Promise<AgentResult> => {
+	const callAgent = async (ctx: ExtensionToolContext, live: Live, agent: AgentSpec, prompt: string): Promise<AgentResult> => {
 		const { task, controller } = live;
-		const name = agentName(task, role);
+		const name = agentName(task, agent);
 		live.agent = name;
 		const call = async (extra: Record<string, unknown>) => {
 			const { result, isError } = await ctx.executeTool("subagent", { name, task: prompt, ...extra }, { signal: controller.signal });
 			return { result, text: textOf(result), isError };
 		};
 		try {
-			const fork = role === "reasoner" && task.from && !task.spec ? { fork: task.from } : {};
-			let done = await call({ agent: role, ...fork });
-			if (done.isError && done.text.includes("already exists; omit `fork`")) done = await call({ agent: role });
+			const options = { agent: agent.role, ...(agent.model ? { model: agent.model } : {}), ...(agent.tools ? { tools: agent.tools } : {}) };
+			const fork = agent.from && task.costs?.[nameOf(agent)] === undefined ? { fork: agent.from } : {};
+			let done = await call({ ...options, ...fork });
+			if (done.isError && done.text.includes("already exists; omit `fork`")) done = await call(options);
 			const details = done.result.details as { status?: string; cost?: number; steers?: string[]; model?: string } | undefined;
 			const usage = done.result.usage;
 			if (usage) {
@@ -138,8 +183,16 @@ export default function orchestrator(pi: ExtensionAPI) {
 		};
 		state.live.set(task.name, live);
 		save(task);
-		const deps = createDeps({ live, dir: path.join(root, task.name), config, callAgent: (role, prompt) => callAgent(ctx, live, role, prompt), rules: () => readRules(root), save });
-		void run(task, deps).then(() => {
+		const deps = createDeps({ live, dir: path.join(root, task.name), config, callAgent: (agent, prompt) => callAgent(ctx, live, agent, prompt), rules: () => readRules(root), save });
+		const flow = task.flow && {
+			code: fs.readFileSync(flowFile(root, task.name), "utf-8"),
+			args: task.flow.args,
+			journal: loadJournal(root, task.name),
+			record: (journal: JournalEntry[]) => {
+				if (!state.closing) saveJson(journalFile(root, task.name), journal);
+			},
+		};
+		void (flow ? runTask(task, deps, flow) : run(task, forLoop(deps))).then(() => {
 			state.live.delete(task.name);
 			if (state.closing) return;
 			if (live.controller.signal.aborted) Object.assign(task, { status: "stopped", why: "Stopped at your request.", interrupted: true });
@@ -156,8 +209,9 @@ export default function orchestrator(pi: ExtensionAPI) {
 			description: [
 				"Run one change from goal to push in the background: a reasoner writes a spec, an implementer builds it, scripts check, commit, rebase, test and measure it, and the reasoner judges the result and lands, revises or drops it.",
 				"The call returns at once. One message arrives when the task has ended, or earlier when its spec needs your review or the reasoner has a question.",
+				"The steps are a flow, a short script: `flow` picks another one, `args` sets what it takes, such as other models.",
 				"Start a task with `name`, `goal` and `worktree`. Continue one that waits, failed or was stopped with `name` and, when needed, `answer` or `accept`.",
-				"Its agents are subagents called `<name>` (the reasoner) and `<name>-impl`.",
+				"Its agents are subagents called `<name>` (the reasoner), `<name>-impl` and `<name>-<role>`.",
 			].join(" "),
 			promptSnippet: "Run a change from goal to push with a reasoner and an implementer, in the background.",
 			parameters: Type.Object({
@@ -166,6 +220,8 @@ export default function orchestrator(pi: ExtensionAPI) {
 				context: Type.Optional(Type.String({ description: "What the code does not say: measurements, decisions, related work, rules the user gave." })),
 				worktree: Type.Optional(Type.String({ description: "Absolute path of a git worktree on a branch of its own. Required for a new task." })),
 				base: Type.Optional(Type.String({ description: "Branch to land on, when it is not the repo config's." })),
+				flow: Type.Optional(Type.String({ description: "Name of the flow, when it is not the default. For a task that exists: replaces its flow, and the steps before the first difference stay done." })),
+				args: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: 'What the flow reads from `args`, for example { "implementer": "provider/model-id" }.' })),
 				from: Type.Optional(Type.String({ description: 'Name of a finished subagent with agent "reasoner" that has read the area; the task\'s reasoner starts as its copy.' })),
 				answer: Type.Optional(Type.String({ description: "For a task that waits: the answer to the reasoner's question, or what to change in the spec." })),
 				accept: Type.Optional(Type.Boolean({ description: "For a spec that waits for your review: build it as it is." })),
@@ -189,8 +245,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 					task = newTask({ name, goal: params.goal.trim(), context: params.context?.trim(), worktree: path.resolve(params.worktree), base: params.base, from: params.from?.trim() }, Date.now());
 				} else {
 					if (params.goal) throw new Error(`Task "${name}" exists (${task.status}). Continue it without \`goal\`, or give the new task another name.`);
-					if (task.status === "running") task.interrupted = true;
-					resume(task, params, Date.now());
+					if (!task.flow && (params.flow || params.args)) throw new Error(`Task "${name}" started before there were flows, so it has none to change.`);
 				}
 				const taken = [...state.live.values()].find((other) => other.task.worktree === task.worktree);
 				if (taken) throw new Error(`Task "${taken.task.name}" already works in ${task.worktree}; give each task a worktree of its own.`);
@@ -199,10 +254,34 @@ export default function orchestrator(pi: ExtensionAPI) {
 				const file = configPath(getAgentDir(), id);
 				const config = readConfig(file);
 				if (!config) throw new Error(setupText(file, task.worktree));
+				// Files are only written once nothing can be wrong any more, so that a refused call leaves
+				// the task as it was and can simply be made again.
+				let plan = "";
+				let code: string | undefined;
+				if (fresh || task.flow) {
+					const wanted = params.flow ?? (task.flow ? undefined : (config.flow ?? DEFAULT_FLOW));
+					code = wanted ? findFlow(wanted, flowDirs(root, getAgentDir())).code : fs.readFileSync(flowFile(root, name), "utf-8");
+					const inherited = task.flow && !params.flow ? task.flow.args : wanted === (config.flow ?? DEFAULT_FLOW) ? config.args : {};
+					const flow = wanted ?? task.flow?.name ?? DEFAULT_FLOW;
+					const args = { ...inherited, ...params.args };
+					const { steps, agents } = await examine(ctx, flow, code, args, task);
+					Object.assign(task, { version: 2, flow: { name: flow, args, agents } });
+					plan = ` with flow "${flow}" (${steps.join(" > ")})`;
+				}
+				const journal = loadJournal(root, name);
+				if (!fresh) {
+					if (task.status === "running") task.interrupted = true;
+					if (task.flow) continueTask(task, journal, params, Date.now());
+					else resume(task, params, Date.now());
+				}
+				if (code !== undefined) {
+					saveJson(journalFile(root, name), journal);
+					fs.writeFileSync(flowFile(root, name), code);
+				}
 				start(ctx, root, task, config);
 				const what = fresh ? "Started" : "Continuing";
 				return {
-					content: [{ type: "text", text: `${what} "${name}" at the ${task.step} step. One message arrives when it has ended or needs you. Go on with other work, or end your turn.` }],
+					content: [{ type: "text", text: `${what} "${name}"${plan} at the ${task.step} step. One message arrives when it has ended or needs you. Go on with other work, or end your turn.` }],
 					details: undefined,
 				};
 			},
