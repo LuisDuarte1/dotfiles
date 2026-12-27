@@ -31,8 +31,13 @@ async function result(session: RpcSession, index: number, timeoutMs = 30_000): P
 async function running(session: RpcSession, name: string): Promise<any> {
 	for (let i = 0; i < 100; i++) {
 		const output = await script(session, `return await agent.get("${name}").look();`);
-		const look = JSON.parse(output.slice(output.indexOf("{")));
-		if (look.now?.doing.startsWith("bash: ")) return look;
+		const start = output.indexOf("{");
+		if (start >= 0) {
+			try {
+				const look = JSON.parse(output.slice(start));
+				if (look.now?.doing.startsWith("bash: ")) return look;
+			} catch {}
+		}
 		await new Promise((resolve) => setTimeout(resolve, 100));
 	}
 	throw new Error(`${name} never ran its command`);
