@@ -31,7 +31,7 @@ first difference stay done, all later ones run again. A new model or tool list c
 | `model` | `provider/model-id`, instead of the role's own |
 | `tools` | The only tools it gets, instead of those in its file. It cannot call any other |
 | `asks` | An agent that answers its questions. It then has the tool `ask_scout`, and no other one unless `tools` says so |
-| `as` | Another name, when one role is used twice |
+| `as` | Another name, when one role is used twice; if this role has no model of its own, it uses the model that the role named here would get |
 | `from` | Name of a finished subagent of the same role to start from as a copy; `task.from` is what `delegate` got |
 | `minutes` | Time limit in minutes per prompt before you are woken to look: a number for all its prompts, or an object per kind (`brief`, `answers`, `spec`, `judge`, `build`, `conflict`, `repair`, `ask`) |
 | `<transport>` | Any parameter registered on `subagent:transports` (e.g. a container); unknown options are refused in rehearsal |

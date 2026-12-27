@@ -45,15 +45,35 @@ export function loadConfig(file: string): SubagentConfig {
 	return { defaultModel, agentModels: stringRecord(parsed.agentModels, `${file}: agentModels`) };
 }
 
-export function resolveSubagentModel(input: {
+export interface SubagentModelInput {
 	override?: string;
 	agent?: { name: string; model?: string };
+	fallbackAgent?: { name: string; model?: string };
 	parentModelId?: string;
 	config: SubagentConfig;
-}): string {
+}
+
+export interface SubagentModelChoice {
+	model: string;
+	defaulted: boolean;
+	fromFallbackAgent?: string;
+}
+
+// Explains which model a subagent will run on: call override, the role's own pin or frontmatter,
+// the `as` role's pin or frontmatter for a copied flow role, or the default.
+export function chooseSubagentModel(input: SubagentModelInput): SubagentModelChoice {
 	const fallback = input.config.defaultModel ?? DEFAULT_SUBAGENT_MODEL;
-	const pinned = input.agent ? (input.config.agentModels[input.agent.name] ?? input.agent.model) : undefined;
-	const requested = input.override ?? pinned;
-	if (!requested) return fallback;
-	return isFableModel(input.parentModelId) && isFableModel(requested) ? fallback : requested;
+	const own = input.agent ? (input.config.agentModels[input.agent.name] ?? input.agent.model) : undefined;
+	const viaAs =
+		!input.override && !own && input.fallbackAgent
+			? (input.config.agentModels[input.fallbackAgent.name] ?? input.fallbackAgent.model)
+			: undefined;
+	const requested = input.override ?? own ?? viaAs;
+	if (!requested) return { model: fallback, defaulted: true };
+	const model = isFableModel(input.parentModelId) && isFableModel(requested) ? fallback : requested;
+	return { model, defaulted: false, ...(viaAs ? { fromFallbackAgent: viaAs } : {}) };
+}
+
+export function resolveSubagentModel(input: SubagentModelInput): string {
+	return chooseSubagentModel(input).model;
 }

@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { DEFAULT_SUBAGENT_MODEL, loadConfig, resolveSubagentModel } from "./config.ts";
+import { chooseSubagentModel, DEFAULT_SUBAGENT_MODEL, loadConfig, resolveSubagentModel } from "./config.ts";
 import { collectTransports, SUBAGENT_TRANSPORTS_EVENT, type TransportRegistry } from "./transport.ts";
 
 const none = { agentModels: {} };
@@ -38,6 +38,36 @@ test("a Fable parent never delegates onto a Fable model", () => {
 	const input = { override: "x/claude-fable-5-1", config: none };
 	assert.equal(resolveSubagentModel({ ...input, parentModelId: "claude-fable-5" }), DEFAULT_SUBAGENT_MODEL);
 	assert.equal(resolveSubagentModel({ ...input, parentModelId: "claude-opus-5-6" }), "x/claude-fable-5-1");
+});
+
+test("chooseSubagentModel: a copied role inherits the `as` role's pin or frontmatter, unless it has its own", () => {
+	const config = loadConfig(configFile('{"defaultModel":"p/default","agentModels":{"reasoner":"p/pin","sec":"p/sec-pin"}}'));
+	const viaPin = chooseSubagentModel({ agent: { name: "reasoner-copy" }, fallbackAgent: { name: "reasoner", model: "p/reasoner-front" }, config });
+	assert.deepEqual(viaPin, { model: "p/pin", defaulted: false, fromFallbackAgent: "p/pin" });
+
+	const viaFrontmatter = chooseSubagentModel({ agent: { name: "copy" }, fallbackAgent: { name: "other", model: "p/other-front" }, config });
+	assert.deepEqual(viaFrontmatter, { model: "p/other-front", defaulted: false, fromFallbackAgent: "p/other-front" });
+
+	const ownFrontmatter = chooseSubagentModel({ agent: { name: "reasoner-copy", model: "p/own-front" }, fallbackAgent: { name: "reasoner", model: "p/reasoner-front" }, config });
+	assert.equal(ownFrontmatter.model, "p/own-front");
+	assert.equal(ownFrontmatter.fromFallbackAgent, undefined);
+
+	const ownPin = chooseSubagentModel({ agent: { name: "sec", model: "p/own-front" }, fallbackAgent: { name: "reasoner", model: "p/reasoner-front" }, config });
+	assert.equal(ownPin.model, "p/sec-pin");
+	assert.equal(ownPin.fromFallbackAgent, undefined);
+
+	const overridden = chooseSubagentModel({ override: "p/call", agent: { name: "sec", model: "p/own-front" }, fallbackAgent: { name: "reasoner", model: "p/reasoner-front" }, config });
+	assert.equal(overridden.model, "p/call");
+	assert.equal(overridden.fromFallbackAgent, undefined);
+
+	const defaulted = chooseSubagentModel({ agent: { name: "helper" }, fallbackAgent: { name: "ghost" }, config });
+	assert.deepEqual(defaulted, { model: "p/default", defaulted: true });
+	const builtin = chooseSubagentModel({ agent: { name: "helper" }, config: none });
+	assert.deepEqual(builtin, { model: DEFAULT_SUBAGENT_MODEL, defaulted: true });
+
+	const fable = chooseSubagentModel({ agent: { name: "copy" }, fallbackAgent: { name: "reasoner", model: "x/claude-fable-5-1" }, parentModelId: "claude-fable-5", config: none });
+	assert.equal(fable.model, DEFAULT_SUBAGENT_MODEL);
+	assert.equal(fable.defaulted, false);
 });
 
 test("transports answer the collection event; reserved and duplicate params are dropped", () => {

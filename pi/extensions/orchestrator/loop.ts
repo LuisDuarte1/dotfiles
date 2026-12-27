@@ -64,6 +64,7 @@ export interface Task {
 	asks?: number;
 	runs?: number;
 	costs?: Record<string, number>;
+	models?: Record<string, string>;
 }
 
 export interface AgentResult {
@@ -71,6 +72,7 @@ export interface AgentResult {
 	text: string;
 	steers?: string[];
 	cost?: number;
+	model?: string;
 	handover?: { tool: string; data: unknown }[];
 }
 
@@ -193,6 +195,10 @@ async function ask(task: Task, deps: Deps, role: Role, prompt: string): Promise<
 	task.interrupted = undefined;
 	const result = await deps.agent(task, role, intro + prompt + newRules(task, deps, role));
 	task.cost += result.cost ?? 0;
+	if (result.model) {
+		task.costs = { ...task.costs, [role]: (task.costs?.[role] ?? 0) + (result.cost ?? 0) };
+		task.models = { ...task.models, [role]: result.model };
+	}
 	if (role === "implementer") task.steers.push(...(result.steers ?? []));
 	if (result.status === "done") return result.text;
 	task.interrupted = true;
@@ -394,13 +400,19 @@ function flowText({ flow }: Task): string {
 	return `flow \`${flow.name}\`${set.length > 0 ? ` (${set.join("; ")})` : ""}, `;
 }
 
-const costText = ({ costs }: Task) =>
-	costs && Object.keys(costs).length > 1
-		? ` (${Object.entries(costs)
-				.sort((a, b) => b[1] - a[1])
-				.map(([name, cost]) => `${name} $${cost.toFixed(2)}`)
-				.join(", ")})`
-		: "";
+function costText({ costs, models }: Task): string {
+	const names = [...new Set([...Object.keys(costs ?? {}), ...Object.keys(models ?? {})])];
+	if (names.length === 0) return "";
+	if (names.length === 1 && !models?.[names[0]]) return "";
+	const items = names
+		.sort((a, b) => (costs?.[b] ?? 0) - (costs?.[a] ?? 0))
+		.map((name) => {
+			const model = models?.[name] ? ` on ${models[name]}` : "";
+			const cost = costs?.[name] !== undefined ? ` $${costs[name].toFixed(2)}` : "";
+			return `${name}${model}${cost}`;
+		});
+	return ` (${items.join(", ")})`;
+}
 
 // The one message the orchestrator gets about a task. The follow-ups come last, where they are not
 // overlooked, because it has to decide on each of them.

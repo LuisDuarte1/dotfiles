@@ -237,6 +237,7 @@ export function describeTask(task: Task, now: number) {
 		specs: task.spec?.number ?? 0,
 		cost: Number(task.cost.toFixed(4)),
 		costs: task.costs,
+		models: task.models,
 		flow: task.flow?.name,
 	};
 }

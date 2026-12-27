@@ -274,6 +274,9 @@ function reduce(run: RunState, event: JsonAgentSessionEvent, now: number): void 
 				if (!run.blocks || run.blocks.size === 0) itemsFromMessage(run, message);
 				run.blocks = undefined;
 				run.lastAssistant = message;
+				// Record the model that actually answered rather than only what was requested, so
+				// details.model and usage entries reflect the session's real model.
+				if (message.provider && message.model) run.model = `${message.provider}/${message.model}`;
 				addUsage(run.usage, message.usage);
 				if (message.stopReason === "error") {
 					push(run, { kind: "note", level: "error", text: message.errorMessage ?? "model error", rev: 0 });

@@ -92,6 +92,18 @@ test("skips the initial prompt but records later user messages as steers", () =>
 	assert.equal(run.transcript[0].kind, "user");
 });
 
+test("records the model that actually answered from the assistant message", () => {
+	const run = feed(createRun({ id: 1, task: "t", model: "p/requested" }), [
+		{ type: "message_end", message: assistant([{ type: "text", text: "hi" }], { provider: "p", model: "actual" }) },
+	]);
+	assert.equal(run.model, "p/actual");
+
+	const unchanged = feed(createRun({ id: 1, task: "t", model: "p/requested" }), [
+		{ type: "message_end", message: assistant([{ type: "text", text: "hi" }]) },
+	]);
+	assert.equal(unchanged.model, "p/requested");
+});
+
 test("builds items from a complete message when nothing was streamed", () => {
 	const run = feed(newRun(), [
 		{ type: "message_start", message: assistant([]) },

@@ -55,6 +55,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 		const result = await deps.agent(task, equipped, intro + prompt + newRules(task, deps, name), kind);
 		task.cost += result.cost ?? 0;
 		task.costs = { ...task.costs, [name]: (task.costs?.[name] ?? 0) + (result.cost ?? 0) };
+		if (result.model) task.models = { ...task.models, [name]: result.model };
 		if (agent.role === "implementer") task.steers.push(...(result.steers ?? []));
 		if (result.status === "done") return result;
 		task.interrupted = true;

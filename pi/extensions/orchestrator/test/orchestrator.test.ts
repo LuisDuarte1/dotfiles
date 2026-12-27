@@ -219,10 +219,10 @@ test("a delegated change lands, and one message tells the orchestrator", async (
 	try {
 		await command(session, "/orchestrator");
 		const dir = worktree("speed");
-		assert.match(await say(session, delegate({ name: "speed", goal: "make it fast", worktree: dir })), /^saw: Started "speed" with flow "direct" \(reasoner\.spec > implementer\.build > verify > reasoner\.judge > land\) at the spec step/);
+		assert.match(await say(session, delegate({ name: "speed", goal: "make it fast", worktree: dir })), /^saw: Started "speed" with flow "direct" \(reasoner\.spec > implementer\.build > verify > reasoner\.judge > land\) at the spec step\. Models: reasoner on fake\/reasoner, implementer on fake\/implementer\. One message/);
 		const { text, details } = await taskMessage(session, 0);
 		assert.equal(details.status, "landed", text);
-		assert.match(text, /^Task "speed" landed as [0-9a-f]+: app: change it[^]*saw the measurement[^]*check passed[^]*test passed[^]*measure passed[^]*flow `direct` \(reasoner with read, bash, grep, find, ls\), 1 spec, \$0\.0[45] \(\w+ \$0\.02, \w+ \$0\.02\)\.[^]*- add a hit counter$/);
+		assert.match(text, /^Task "speed" landed as [0-9a-f]+: app: change it[^]*saw the measurement[^]*check passed[^]*test passed[^]*measure passed[^]*flow `direct` \(reasoner with read, bash, grep, find, ls\), 1 spec, \$0\.0[45] \(reasoner on fake\/reasoner \$0\.02, implementer on fake\/implementer \$0\.02\)\.[^]*- add a hit counter$/);
 		assert.equal(landed("speed"), git(dir, "rev-parse", "HEAD"));
 		assert.equal(git(dir, "log", "-1", "--format=%B"), "app: change it\n\nBecause.");
 		assert.equal(session.events.filter(isTask).length, 1);
@@ -248,7 +248,7 @@ test("with the default flow the reasoner decides from a brief and from answers, 
 		assert.match(await say(session, delegate({ name: "brief", goal: "CURIOUS", worktree: worktree("brief"), flow: "default" })), /\(scout\.brief > reasoner\.spec > implementer\.build > verify > reasoner\.judge > land\)/);
 		const { text, details } = await taskMessage(session, 0);
 		assert.equal(details.status, "landed", text);
-		assert.match(text, /2 app\.txt after the change[^]*flow `default`, 1 spec, \$0\.\d+ \([^)]*scout \$0\.0/);
+		assert.match(text, /2 app\.txt after the change[^]*flow `default`, 1 spec, \$0\.\d+ \([^)]*scout on fake\/scout \$0\.0/);
 		assert.match(fs.readFileSync(path.join(root, "brief", "spec-1.md"), "utf-8"), /1 start in the brief, 1 app\.txt before the change/);
 		assert.match(fs.readFileSync(path.join(root, "brief", "brief-1.md"), "utf-8"), /^The app\.\n``` app\.txt:1-1\n1 start\n```\n$/);
 		assert.notEqual(landed("brief"), "");
@@ -332,7 +332,7 @@ await land(await reasoner.judge({ ...work, notes: text }));`;
 		assert.match(await start({ flow: "quick", args: { second: "fake/reasoner" } }), /with flow "quick" \(reasoner\.spec > implementer\.build > verify > second\.ask > reasoner\.judge > land\)/);
 		const { text, details } = await taskMessage(session, 0);
 		assert.equal(details.status, "landed", text);
-		assert.match(text, /saw no measurement[^]*flow `quick` \(reasoner with read; second on fake\/reasoner\)[^]*second \$0\.01/);
+		assert.match(text, /saw no measurement[^]*flow `quick` \(reasoner with read; second on fake\/reasoner\)[^]*second on fake\/reasoner \$0\.01/);
 		assert.notEqual(landed("own"), "");
 	} finally {
 		await session.close();
@@ -428,7 +428,9 @@ test("a review and a question both pause the task until the orchestrator continu
 	try {
 		await command(session, "/orchestrator");
 		await say(session, delegate({ name: "api", goal: "REVIEW ASK", worktree: worktree("api") }));
-		assert.match((await taskMessage(session, 0)).text, /waits for your review of its spec: public API/);
+		const review = await taskMessage(session, 0);
+		assert.match(review.text, /waits for your review of its spec: public API/);
+		assert.match(review.text, /reasoner on fake\/reasoner \$0\.01/);
 		assert.match(await say(session, 'script:return (await tools.tasks({})).tasks;'), /"status":\s*"waiting"[^]*"waitingFor":\s*"review"/);
 		await say(session, delegate({ name: "api", accept: true }));
 		assert.match((await taskMessage(session, 1)).text, /the reasoner cannot decide\.\n\nThere is no hit rate\./);
@@ -437,6 +439,61 @@ test("a review and a question both pause the task until the orchestrator continu
 		assert.equal((await taskMessage(session, 2)).details.status, "landed");
 		assert.notEqual(landed("api"), "");
 	} finally {
+		await session.close();
+	}
+});
+
+test("a copied role inherits the `as` model, keeps it across a continuation, and a default fallback is noted", async () => {
+	const { main, worktree, landed } = makeRepo("copiedmodels");
+	const session = open(main);
+	const subagentFile = path.join(sandbox.agentDir, "subagent.json");
+	const original = fs.readFileSync(subagentFile, "utf-8");
+	const copyFile = path.join(sandbox.agentDir, "agents", "reasoner-copy.md");
+	const helperFile = path.join(sandbox.agentDir, "agents", "helper.md");
+	const writeModels = (reasoner: string) =>
+		fs.writeFileSync(subagentFile, JSON.stringify({ defaultModel: "fake/scout", agentModels: { reasoner, implementer: "fake/implementer", scout: "fake/scout" } }));
+	try {
+		writeModels("fake/reasoner");
+		fs.copyFileSync(path.join(root, "pi", "agents", "reasoner.md"), copyFile);
+		fs.writeFileSync(helperFile, "---\ndescription: Helper.\n---\nYou help.\n");
+		await command(session, "/orchestrator");
+		const dir = await flowsDir(session);
+		const flow = `const reasoner = agent("reasoner-copy", { as: "reasoner", tools: ["read"] });
+const helper = agent("helper");
+const implementer = agent("implementer");
+let spec = await reasoner.spec();
+let work = await implementer.build(spec);
+const { text } = await helper.ask(\`look at \${task.name}\`);
+if (!work.problem) work = await verify({ repair: implementer });
+const verdict = await reasoner.judge({ ...work, notes: text });
+if (verdict.is === "land") await land(verdict, { repair: implementer });`;
+		fs.writeFileSync(path.join(dir, "copied.js"), flow);
+		const start = await say(session, delegate({ name: "copy", goal: "REVIEW", worktree: worktree("copy"), flow: "copied" }));
+		assert.match(start, /reasoner on fake\/reasoner/);
+		assert.match(start, /helper on fake\/scout \(default\)/);
+		assert.match(start, /implementer on fake\/implementer/);
+		assert.match(start, /No model is set for helper, so it falls back to the default\./);
+		const waiting = await taskMessage(session, 0);
+		assert.match(waiting.text, /reasoner on fake\/reasoner \$0\.01/);
+		assert.match(await say(session, "script:return (await tools.tasks({})).tasks;"), /"models":\s*\{\s*"reasoner":\s*"fake\/reasoner"\s*\}/);
+
+		writeModels("fake/scout");
+		const cont = await say(session, delegate({ name: "copy", accept: true }));
+		assert.match(cont, /reasoner on fake\/reasoner/);
+		const done = await taskMessage(session, 1);
+		assert.equal(done.details.status, "landed", done.text);
+		assert.match(done.text, /reasoner on fake\/reasoner/);
+		assert.match(done.text, /implementer on fake\/implementer/);
+		assert.match(done.text, /helper on fake\/scout/);
+		const tasks = await say(session, "script:return (await tools.tasks({})).tasks;");
+		assert.match(tasks, /"reasoner":\s*"fake\/reasoner"/);
+		assert.match(tasks, /"implementer":\s*"fake\/implementer"/);
+		assert.match(tasks, /"helper":\s*"fake\/scout"/);
+		assert.notEqual(landed("copy"), "");
+	} finally {
+		fs.writeFileSync(subagentFile, original);
+		fs.rmSync(copyFile, { force: true });
+		fs.rmSync(helperFile, { force: true });
 		await session.close();
 	}
 });
@@ -471,6 +528,8 @@ test("a running task can be watched and stopped, and goes on from its step", asy
 		await say(session, 'script:await agent.get("slow-impl").stop();');
 		const { text } = await taskMessage(session, 0);
 		assert.match(text, /^Task "slow" stopped during the build step\.\n\nThe implementer was stopped/);
+		assert.match(text, /reasoner on fake\/reasoner/);
+		assert.match(text, /implementer on fake\/implementer/);
 
 		await say(session, delegate({ name: "slow" }));
 		assert.equal((await taskMessage(session, 1)).details.status, "landed");

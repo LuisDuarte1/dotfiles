@@ -24,6 +24,7 @@ import { AGENT_OPTIONS, type AgentSpec, findFlow, flowDirs, type JournalEntry, r
 import { Inbox, type Message } from "./inbox.ts";
 import { type AgentResult, type Deps, newTask, reportText, resume, run, type Task } from "./loop.ts";
 import { COMPACT_INSTRUCTIONS, compactLimit, GOAL_ENTRY, goalOf, goalText, MODE_ENTRY, modeOf } from "./mode.ts";
+import { formatModels, modelFor, resolveFlowModels } from "./models.ts";
 import { agentName, answerOf, createDeps, describeLive, describeTask, type Live, mayEdit, mentionedFiles, repoId } from "./runtime.ts";
 import { continueTask, type FlowDeps, nameOf, runTask } from "./steps.ts";
 import { formatLimitNotice, limitMinutes, type LookSnapshot, type PromptKind, validateMinutes, watchPrompt } from "./time.ts";
@@ -53,6 +54,7 @@ interface State {
 	pi?: ExtensionAPI;
 	ctx?: ExtensionContext;
 	transports?: SubagentTransport[];
+	onReady?: (() => void)[];
 }
 
 function sharedState(): State {
@@ -231,9 +233,33 @@ export default function orchestrator(pi: ExtensionAPI) {
 					return { status: "error", text: error instanceof Error ? error.message : String(error) };
 				}
 			}
+			let model: string | undefined = agent.model;
+			// Only an `as` copy without an explicit flow model needs the branch lookup here; if a
+			// /reload is mid-swap, wait for session_start or abort instead of polling or leaking.
+			if (!model && agent.as && agent.as !== agent.role) {
+				for (;;) {
+					try {
+						model = modelFor(state.ctx ?? ctx, task, agent);
+						break;
+					} catch (error) {
+						const stale = error instanceof Error && error.message.includes("stale after session replacement");
+						if (!stale) return { status: "error", text: error instanceof Error ? error.message : String(error) };
+						if (controller.signal.aborted || state.closing) return { status: "stopped", text: "stopped" };
+						await new Promise<void>((resolve) => {
+							const wake = () => {
+								controller.signal.removeEventListener("abort", wake);
+								resolve();
+							};
+							(state.onReady ??= []).push(wake);
+							controller.signal.addEventListener("abort", wake, { once: true });
+						});
+						if (controller.signal.aborted || state.closing) return { status: "stopped", text: "stopped" };
+					}
+				}
+			}
 			const options = {
 				agent: agent.role,
-				...(agent.model ? { model: agent.model } : {}),
+				...(model ? { model } : {}),
 				...(agent.tools ? { tools: agent.tools } : {}),
 				...via,
 			};
@@ -247,7 +273,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 				state.pi?.appendUsage({ kind: "subagent", provider, model: model.join("/"), usage, note: `@${name}` });
 			}
 			const status = done.isError ? "error" : (details?.status ?? "error");
-			return { status, text: status === "done" ? answerOf(done.text) : done.text, cost: details?.cost, steers: details?.steers, handover: details?.handover };
+			return { status, text: status === "done" ? answerOf(done.text) : done.text, cost: details?.cost, model: details?.model, steers: details?.steers, handover: details?.handover };
 		} finally {
 			finished = true;
 			stopWatch?.();
@@ -349,6 +375,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 					Object.assign(task, { version: 2, flow: { name: flow, args, agents } });
 					plan = ` with flow "${flow}" (${steps.join(" > ")})`;
 				}
+				const models = formatModels(resolveFlowModels(ctx, task, task.flow?.agents ?? [{ role: "reasoner" }, { role: "implementer" }]));
 				const journal = loadJournal(root, name);
 				if (!fresh) {
 					if (task.status === "running") task.interrupted = true;
@@ -362,7 +389,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 				start(ctx, root, task, config);
 				const what = fresh ? "Started" : "Continuing";
 				return {
-					content: [{ type: "text", text: `${what} "${name}"${plan} at the ${task.step} step. One message arrives when it has ended or needs you. Go on with other work, or end your turn.` }],
+					content: [{ type: "text", text: `${what} "${name}"${plan} at the ${task.step} step.${models ? ` ${models}` : ""} One message arrives when it has ended or needs you. Go on with other work, or end your turn.` }],
 					details: undefined,
 				};
 			},
@@ -506,6 +533,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 
 	pi.on("session_start", (_event, ctx) => {
 		Object.assign(state, { pi, ctx, closing: false, transports: collectTransports(pi.events) });
+		for (const wake of state.onReady?.splice(0) ?? []) wake();
 		activate(modeOf(ctx.sessionManager.getBranch()));
 		if (!state.on) return;
 		const left = loadTasks(sessionRoot(ctx)).filter((task) => task.status === "running" && !state.live.has(task.name));
@@ -525,5 +553,6 @@ export default function orchestrator(pi: ExtensionAPI) {
 		state.closing = true;
 		for (const live of state.live.values()) live.controller.abort(new Error("the session ended"));
 		state.live.clear();
+		for (const wake of state.onReady?.splice(0) ?? []) wake();
 	});
 }

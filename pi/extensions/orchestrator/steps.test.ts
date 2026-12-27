@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import type { JournalEntry } from "./flow.ts";
 import { type AgentResult, LAND, newTask, reportText, type Role as LoopRole, type Task } from "./loop.ts";
 import { SPEC_SECTIONS } from "./reply.ts";
+import { describeTask } from "./runtime.ts";
 import { type Continue, continueTask, type FlowDeps, LIMITS, nameOf, runTask } from "./steps.ts";
 import type { PromptKind } from "./time.ts";
 
@@ -359,6 +360,24 @@ test("a flow that breaks while it runs says where", async () => {
 	const t = await run(inFlow(`${REASONER}const s = await reasoner.spec();\ns.missing.field;`), deps);
 	assert.match(t.why ?? "", /The flow broke at line 3: Cannot read properties of undefined/);
 	assert.match((await run(inFlow(`${REASONER}await implementer.build("just do it")`), deps)).why ?? "", /`build` needs a spec/);
+});
+
+test("the report names each agent's model next to its cost, also while one agent has run", async () => {
+	const { deps } = play({
+		reasoner: [
+			{ status: "done", text: spec("spec", { Review: "yes: public API" }), cost: 0.1, model: "p/r" },
+			{ status: "done", text: LANDS, cost: 0.1, model: "p/r" },
+		],
+		implementer: [{ status: "done", text: DONE, cost: 0.1, model: "p/i" }],
+	});
+	const t = await run(task(), deps);
+	assert.equal(t.waiting?.for, "review");
+	assert.match(reportText(t, 0), /\(reasoner on p\/r \$0\.10\)/);
+	assert.deepEqual(describeTask(t, 0).models, { reasoner: "p/r" });
+	resume(t, { accept: true }, 0);
+	assert.equal((await run(t, deps)).status, "landed");
+	assert.match(reportText(t, 0), /\(reasoner on p\/r \$0\.20, implementer on p\/i \$0\.10\)/);
+	assert.deepEqual(describeTask(t, 0).models, { reasoner: "p/r", implementer: "p/i" });
 });
 
 test("the report names the flow, what it sets, and what each agent cost", async () => {
