@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { type AgentResult, type Deps, LAND, newTask, reportText, resume, type Role, run, type Task } from "./loop.ts";
+import { type AgentResult, buildPrompt, conflictNote, type Deps, LAND, newTask, reportText, resume, retryNote, type Role, run, type Task } from "./loop.ts";
 import { SPEC_SECTIONS } from "./reply.ts";
 
 const spec = (verdict = "spec", over: Record<string, string> = {}) =>
@@ -214,6 +214,66 @@ test("steers the implementer got are shown to the reasoner", async () => {
 	const { deps, prompts } = play({ reasoner: [spec(), LANDS], implementer: [{ status: "done", text: DONE, steers: ["use a map"] }] });
 	await run(task(), deps);
 	assert.match(prompts[2].prompt, /# Messages the implementer got while it worked[^]*- use a map/);
+});
+
+test("buildPrompt omits the local check command when running on a transport", () => {
+	let called = 0;
+	const t = task({ spec: { number: 1, file: "/tasks/t/spec-1.md", text: "## Goal\n\nGoal text", commit: "app: change it" } });
+	const { deps } = play({ reasoner: [] });
+	deps.checkCommand = () => {
+		called++;
+		return "orch-check --dir /w";
+	};
+	const local = buildPrompt(t, deps);
+	assert.equal(local, buildPrompt(t, deps, { onTransport: false }));
+	assert.match(local, /Check command: `orch-check --dir \/w`/);
+	assert.equal(called, 2);
+
+	called = 0;
+	const remote = buildPrompt(t, deps, { onTransport: true });
+	assert.equal(called, 0);
+	assert.doesNotMatch(remote, /Check command|orch-check/);
+	assert.match(remote, /orchestrator's machine once your edits are back/);
+	assert.match(remote, /what the repo itself offers for a quick check/);
+	assert.match(remote, /not as a mismatch/);
+	assert.match(remote, /## Goal\n\nGoal text/);
+
+	t.note = retryNote("error: type mismatch");
+	called = 0;
+	const localRepair = buildPrompt(t, deps);
+	assert.match(localRepair, /^The check still fails\. Fix this, and nothing else:\n\nerror: type mismatch/);
+	assert.match(localRepair, /Check command: `orch-check --dir \/w`/);
+	assert.ok(called > 0);
+	called = 0;
+	const remoteRepair = buildPrompt(t, deps, { onTransport: true });
+	assert.match(remoteRepair, /^The check still fails\. Fix this, and nothing else:\n\nerror: type mismatch/);
+	assert.doesNotMatch(remoteRepair, /Check command|orch-check/);
+	assert.match(remoteRepair, /orchestrator's machine once your edits are back/);
+	assert.equal(called, 0);
+
+	t.note = conflictNote(t, "app.ts");
+	called = 0;
+	const remoteConflict = buildPrompt(t, deps, { onTransport: true });
+	assert.match(remoteConflict, /stopped at a conflict:\n\napp\.ts/);
+	assert.match(remoteConflict, /Do not run git/);
+	assert.doesNotMatch(remoteConflict, /Check command|orch-check/);
+	assert.match(remoteConflict, /orchestrator's machine once your edits are back/);
+	assert.equal(called, 0);
+});
+
+test("reportText omits the spec count when a spec has no number", () => {
+	const t = task({ status: "landed", spec: { text: "fix typo", commit: "docs: fix typo" }, cost: 0.1 });
+	const report = reportText(t, 0);
+	assert.match(report, /Took 0 min, \$0\.10\.$/);
+	assert.doesNotMatch(report, /undefined|spec/);
+
+	const withFlow = task({ status: "landed", spec: { text: "fix typo", commit: "docs: fix typo" }, cost: 0.1, flow: { name: "quick", args: {}, agents: [] } });
+	const flowReport = reportText(withFlow, 0);
+	assert.match(flowReport, /Took 0 min, flow `quick`, \$0\.10\.$/);
+	assert.doesNotMatch(flowReport, /undefined/);
+
+	const none = task({ status: "stopped", why: "no", spec: undefined });
+	assert.match(reportText(none, 0), /Took 0 min, no spec, \$0\.00\.$/);
 });
 
 test("a config error or a broken step ends the task with the reason", async () => {

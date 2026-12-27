@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import test from "node:test";
-import { type Call, findFlow, type JournalEntry, rehearse, runFlow } from "./flow.ts";
+import { type Call, findFlow, type JournalEntry, rehearse, runFlow, usesTransport } from "./flow.ts";
 
 const DIRECT = fs.readFileSync(new URL("./flows/direct.js", import.meta.url), "utf-8");
 const task = { name: "t", goal: "g", worktree: "/w" };
@@ -89,6 +89,14 @@ test("a rehearsal shows the steps and the agents, and finds mistakes before anyt
 	await assert.rejects(rehearse(DIRECT, { implementor: "p/z" }, task), /does not use these args: implementor/);
 	await assert.rejects(rehearse("const x = ;", {}, task), /line 1: Unexpected token/);
 	await assert.rejects(rehearse(DIRECT.replace("spec = verdict.spec;", "spec = verdict.spec.txt.trim();"), {}, task), /line 19/);
+});
+
+test("usesTransport detects defined options outside AGENT_OPTIONS", () => {
+	assert.equal(usesTransport({ role: "implementer" }), false);
+	assert.equal(usesTransport({ role: "reasoner", as: "r2", model: "p/m", tools: ["read"], asks: { role: "scout", container: {} }, from: "prev", minutes: 10 }), false);
+	assert.equal(usesTransport({ role: "implementer", container: undefined }), false);
+	assert.equal(usesTransport({ role: "implementer", container: {} }), true);
+	assert.equal(usesTransport({ role: "implementer", model: "p/m", sandbox: false }), true);
 });
 
 test("the first folder that has a flow wins, also for one that ships", () => {

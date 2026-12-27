@@ -29,7 +29,7 @@ export interface Task {
 	status: Status;
 	step: string;
 	waiting?: { for: Wait; during: "spec" | "judge"; text: string };
-	spec?: { number: number; file: string; text: string; commit: string };
+	spec?: { number?: number; file?: string; text: string; commit: string };
 	note?: string;
 	attempts: { check: number; spec: number; revise: number };
 	committed: boolean;
@@ -131,8 +131,11 @@ export function specPrompt(task: Task, deps: Texts, brief?: string): string {
 		.join("\n\n");
 }
 
-export function buildPrompt(task: Task, deps: Texts): string {
-	const check = `Check command: \`${deps.checkCommand(task)}\``;
+const TRANSPORT_CHECK =
+	"The configured check and test run on the orchestrator's machine once your edits are back; run what the repo itself offers for a quick check. If the spec names a check or test command that is missing here, treat it as running later on the orchestrator's machine, not as a mismatch.";
+
+export function buildPrompt(task: Task, deps: Texts, { onTransport = false }: { onTransport?: boolean } = {}): string {
+	const check = onTransport ? TRANSPORT_CHECK : `Check command: \`${deps.checkCommand(task)}\``;
 	if (task.note) return `${task.note}\n\n${check}`;
 	const earlier = (task.spec?.number ?? 1) > 1 ? " It replaces the earlier spec; your earlier edits are still in the worktree." : "";
 	const again = task.finished && !task.committed ? " It is the next change of this task; the earlier ones are finished and already in the worktree." : earlier;
@@ -440,8 +443,8 @@ export function reportText(task: Task, now: number): string {
 		lines.push(`Its worktree is ${task.worktree}. \`delegate({ name: "${task.name}" })\` goes on from this step, and \`answer\` gives the reasoner new instructions.`);
 	}
 	const ran = task.results.map((r) => `${r.step} ${r.code === 0 ? "passed" : "failed"} (${r.seconds}s)`).join(", ");
-	const rounds = task.spec ? `${task.spec.number} spec${task.spec.number === 1 ? "" : "s"}` : "no spec";
-	lines.push(`${ran ? `Last results: ${ran}. ` : ""}Took ${duration(now - task.startedAt)}, ${flowText(task)}${rounds}, $${task.cost.toFixed(2)}${costText(task)}.`);
+	const rounds = task.spec ? (typeof task.spec.number === "number" ? `${task.spec.number} spec${task.spec.number === 1 ? "" : "s"}, ` : "") : "no spec, ";
+	lines.push(`${ran ? `Last results: ${ran}. ` : ""}Took ${duration(now - task.startedAt)}, ${flowText(task)}${rounds}$${task.cost.toFixed(2)}${costText(task)}.`);
 	if (task.followUps.length > 0) {
 		lines.push(`The reasoner's follow-ups. Decide on each one: start it now, keep it for later, or drop it with a reason.\n\n${task.followUps.join("\n")}`);
 		task.followUps = [];

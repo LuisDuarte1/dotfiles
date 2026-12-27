@@ -1,5 +1,5 @@
 import { ASK_SCOUT, HAND_OVER } from "./brief.ts";
-import { type AgentSpec, type Call, Halt, isReasoning, type JournalEntry, runFlow, stepAt } from "./flow.ts";
+import { type AgentSpec, type Call, Halt, isReasoning, type JournalEntry, runFlow, stepAt, usesTransport } from "./flow.ts";
 import { type AgentResult, buildPrompt, conflictNote, type Deps, end, judgePrompt, LAND, LIMITS as LOOP_LIMITS, newRules, quote, retryNote, specPrompt, type StepResult, type Task, type Wait } from "./loop.ts";
 import { parseBuild, parseReply, type Reply, type Verdict } from "./reply.ts";
 import type { PromptKind } from "./time.ts";
@@ -198,7 +198,7 @@ export function createSteps(task: Task, deps: FlowDeps): (call: Call, at: string
 	const work = async (agent: AgentSpec): Promise<string | undefined> => {
 		for (;;) {
 			if (task.step !== "check") {
-				const build = parseBuild((await talk(agent, buildPrompt(task, deps), buildKind())).text);
+				const build = parseBuild((await talk(agent, buildPrompt(task, deps, { onTransport: usesTransport(agent) }), buildKind())).text);
 				task.report = build.report;
 				if (build.status === "mismatch") return `The implementer stopped, because the code does not match your spec:${quote(build.report)}`;
 				if (!task.committed && !(await deps.changed(task))) return `The implementer changed nothing. Its report:${quote(build.report)}`;

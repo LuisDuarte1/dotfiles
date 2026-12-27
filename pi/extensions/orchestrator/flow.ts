@@ -17,6 +17,14 @@ export interface AgentSpec {
 	[option: string]: unknown;
 }
 
+const BUILTIN_OPTIONS: ReadonlySet<string> = new Set(["role", ...AGENT_OPTIONS]);
+
+// Any defined option outside the built-ins is a transport parameter; unknown ones are already
+// refused by rehearsal and before any agent runs.
+export function usesTransport(agent: AgentSpec): boolean {
+	return Object.keys(agent).some((key) => !BUILTIN_OPTIONS.has(key) && agent[key] !== undefined);
+}
+
 export interface Call {
 	name: string;
 	input: unknown;
