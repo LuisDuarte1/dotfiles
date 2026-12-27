@@ -17,7 +17,7 @@ export interface TransportRef {
 }
 
 export interface ThreadRef {
-	sessionFile: string;
+	sessionFile?: string;
 	agent?: string;
 	model?: string;
 	prompts: number;
@@ -64,8 +64,8 @@ export function runRecords<D>(branch: readonly BranchEntry[]): RunRecord<D>[] {
 // /tree back to before a name existed forgets it, exactly like the parent's own context.
 export function findThread(branch: readonly BranchEntry[], name: string): ThreadRef | undefined {
 	let found: ThreadRef | undefined;
-	for (const { details } of runRecords<{ thread?: ThreadDetails; sessionFile?: string; model?: string; transport?: TransportRef }>(branch)) {
-		if (details.thread?.name !== name || !details.sessionFile) continue;
+	for (const { details } of runRecords<{ thread?: ThreadDetails; sessionFile?: string; model?: string; transport?: TransportRef; status?: string }>(branch)) {
+		if (details.thread?.name !== name || (!details.sessionFile && details.status !== "done")) continue;
 		found = {
 			sessionFile: details.sessionFile,
 			agent: details.thread.agent,
@@ -78,8 +78,7 @@ export function findThread(branch: readonly BranchEntry[], name: string): Thread
 	return found;
 }
 
-export function threadFooter(thread: ThreadDetails, expired: boolean): string {
-	if (expired) return `[subagent "${thread.name}" · its earlier session is gone, so this started a new one]`;
+export function threadFooter(thread: ThreadDetails): string {
 	if (thread.prompt === 1) return `[subagent "${thread.name}" · new]`;
 	return `[subagent "${thread.name}" · continued, prompt ${thread.prompt}]`;
 }

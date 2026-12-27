@@ -135,7 +135,9 @@ async function examine(
 		if (chosen.length > 1) throw refuse(`${nameOf(agent)} cannot use more than one transport (${chosen.map((t) => t.param).join(", ")}).`);
 		const transport = chosen[0];
 		if (transport && !transport.resolve) throw refuse(`${nameOf(agent)} cannot use \`${transport.param}\`: that transport cannot continue named subagents.`);
-		if (transport && agent.from) throw refuse(`${nameOf(agent)} cannot use \`from\` with \`${transport.param}\`: \`fork\` works only between local subagents.`);
+		if (transport && agent.from && !transport.supportsFromFile) {
+			throw refuse(`${nameOf(agent)} cannot use \`from\` with \`${transport.param}\`: that transport cannot start from a session file.`);
+		}
 		const file = files.find((known) => known.name === agent.role);
 		if (!file) throw refuse(`There is no agent "${agent.role}". Known: ${files.map((file) => file.name).join(", ")}.`);
 		const [provider, ...model] = (agent.model ?? "").split("/");
@@ -273,7 +275,13 @@ export default function orchestrator(pi: ExtensionAPI) {
 				state.pi?.appendUsage({ kind: "subagent", provider, model: model.join("/"), usage, note: `@${name}` });
 			}
 			const status = done.isError ? "error" : (details?.status ?? "error");
-			return { status, text: status === "done" ? answerOf(done.text) : done.text, cost: details?.cost, model: details?.model, steers: details?.steers, handover: details?.handover };
+			const text =
+				done.isError && done.text.includes("cannot continue because")
+					? `${done.text} Start a new task on this worktree, or give the role a new \`as\` name in the flow.`
+					: status === "done"
+						? answerOf(done.text)
+						: done.text;
+			return { status, text, cost: details?.cost, model: details?.model, steers: details?.steers, handover: details?.handover };
 		} finally {
 			finished = true;
 			stopWatch?.();

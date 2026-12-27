@@ -156,15 +156,17 @@ export default function (pi: ExtensionAPI) {
 				const override = /MODEL=(\S+)/.exec(prompt)?.[1];
 				const name = /NAME=(\S+)/.exec(prompt)?.[1];
 				const context = prompt.includes("BIG") ? "x".repeat(200_000) : undefined;
-				const via = /VIA=(\w+):(\S+)/.exec(prompt);
+				const vias = [...prompt.matchAll(/VIA=(\w+):(\S+)/g)];
+				const local = /\bLOCAL\b/.test(prompt);
 				const fork = /FORK=(\S+)/.exec(prompt)?.[1];
 				const tools = /TOOLS=(\S+)/.exec(prompt)?.[1].split(",");
 				const cwd = /CWD=(\S+)/.exec(prompt)?.[1];
-				const subtask = prompt.replace(/^delegate\s*/, "").replace(/\s*(NAME|VIA|FORK|TOOLS|CWD)=\S+\s*/g, " ").trim();
+				const subtask = prompt.replace(/^delegate\s*/, "").replace(/\s*(?:(?:NAME|VIA|FORK|TOOLS|CWD|MODEL)=\S+|\bLOCAL\b)\s*/g, " ").trim();
 				const base = {
 					...(agent === "-" ? {} : { agent }),
 					...(name ? { name } : {}),
-					...(via ? { [via[1]]: JSON.parse(via[2]) } : {}),
+					...Object.fromEntries(vias.map((m) => [m[1], JSON.parse(m[2])])),
+					...(local ? { local: true } : {}),
 					...(fork ? { fork } : {}),
 					...(tools ? { tools } : {}),
 					...(cwd ? { cwd } : {}),

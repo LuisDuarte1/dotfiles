@@ -10,6 +10,7 @@ export interface ChildSpec {
 	thinking?: string;
 	tools?: string[];
 	systemPrompt?: string;
+	fromFile?: string;
 }
 
 export interface TransportContext {
@@ -29,6 +30,9 @@ export interface SubagentTransport {
 	label(value: unknown, agent: string | undefined): string;
 	createChild(options: RpcChildOptions, value: unknown, spec: ChildSpec): RpcChannel;
 	durable?: boolean;
+	// True when `createChild` seeds a new run from `spec.fromFile` in its target cwd without
+	// changing the source file; without it, forks and place switches to this transport are refused.
+	supportsFromFile?: boolean;
 	// Fills defaults, and on a named follow-up derives the next run from `prior` (`value` may then be
 	// absent); without it `name` cannot use this transport. Synchronous: the call reserves the name after it.
 	resolve?(value: unknown, context: TransportContext): unknown;
@@ -42,7 +46,7 @@ export interface TransportRegistry {
 	register(transport: SubagentTransport): void;
 }
 
-const RESERVED = new Set(["task", "name", "agent", "model", "context", "defer", "fork", "tools", "cwd"]);
+const RESERVED = new Set(["task", "name", "agent", "model", "context", "defer", "fork", "tools", "cwd", "local"]);
 
 export function collectTransports(events: { emit(channel: string, data: unknown): void }): SubagentTransport[] {
 	const transports: SubagentTransport[] = [];

@@ -90,9 +90,8 @@ etc.) and no saved decision in `~/.pi/agent/trust.json` covers the worktree or a
 `defaultProjectTrust` is `"ask"` or `"never"` (while still loading `AGENTS.md` / `CLAUDE.md`). Save a decision for the
 worktree or an ancestor directory with `/trust` when local flow agents need project-local `.pi/` resources.
 
-**Limits**: a transport used in a flow must implement `resolve` (so named agents can continue); a named agent cannot
-switch between local and a transport without a new name; and `from` (`fork`) only works between local subagents (refused
-in rehearsal when combined with a transport).
+**Limits**: a transport used in a flow must implement `resolve` (so named agents can continue), and one used with `from`
+must set `supportsFromFile: true` (refused in rehearsal otherwise).
 
 ## Rules
 

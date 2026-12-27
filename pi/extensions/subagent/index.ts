@@ -177,6 +177,7 @@ interface SubagentParams {
 	defer?: boolean;
 	fork?: string;
 	tools?: string[];
+	local?: boolean;
 	[transport: string]: unknown;
 }
 
@@ -232,6 +233,13 @@ function subagentParameters(transports: SubagentTransport[]) {
 			}),
 		),
 	};
+	if (transports.length > 0) {
+		properties.local = Type.Optional(
+			Type.Boolean({
+				description: "Run locally, switching a named subagent back from a transport while keeping its history.",
+			}),
+		);
+	}
 	for (const transport of transports) properties[transport.param] = Type.Optional(transport.schema);
 	return Type.Object(properties);
 }
@@ -270,22 +278,32 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				} catch {}
 				if (!isDir) throw new Error(`Working directory "${cwd}" does not exist.`);
 			}
-			const explicit = transports.find((t) => params[t.param] !== undefined);
+			const chosen = transports.filter((t) => params[t.param] !== undefined);
+			if (chosen.length > 1) throw new Error(`Pass at most one transport, not ${chosen.map((t) => `\`${t.param}\``).join(" and ")}.`);
+			const explicit = chosen[0];
+			const wantsLocal = params.local === true;
+			if (wantsLocal && explicit) throw new Error(`\`local\` cannot be combined with \`${explicit.param}\`.`);
 			const name = params.name?.trim();
 			const prior = name === undefined ? undefined : findThread(ctx.sessionManager.getBranch(), name);
-			let transport = explicit;
-			const source = params.fork === undefined ? undefined : forkSource(ctx, registry, params.fork, { name, prior, transport, agent: params.agent });
+			let transport: SubagentTransport | undefined = explicit;
+			let switching = false;
+			const source = params.fork === undefined ? undefined : forkSource(ctx, registry, params.fork, { name, prior, agent: params.agent });
 			if (name !== undefined) {
 				if (!NAME_PATTERN.test(name)) throw new Error(`Invalid subagent name "${name}": use 1-64 letters, digits, ".", "_" or "-".`);
 				if (prior) {
 					const was = prior.transport;
 					const continued = was ? transports.find((t) => t.param === was.param) : undefined;
-					if (was && !continued) throw new Error(`Subagent "${name}" ran with \`${was.param}\`, which this session does not offer; use another name.`);
-					if (explicit && explicit !== continued) {
-						const where = continued ? `with \`${continued.param}\`` : "locally";
-						throw new Error(`Subagent "${name}" runs ${where}; omit \`${explicit.param}\` to continue it, or use another name.`);
+					if (wantsLocal) {
+						transport = undefined;
+					} else if (explicit) {
+						transport = explicit;
+					} else {
+						if (was && !continued) {
+							throw new Error(`Subagent "${name}" ran with \`${was.param}\`, which this session does not offer; pass \`local: true\` to continue it locally, or use another name.`);
+						}
+						transport = continued;
 					}
-					transport = continued;
+					switching = (transport?.param ?? undefined) !== (was?.param ?? undefined);
 				}
 				if (transport && !transport.resolve) throw new Error(`\`name\` cannot be combined with \`${transport.param}\` yet.`);
 				if (registry.liveNamed(name)) {
@@ -295,6 +313,9 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 					const was = prior.agent ? `agent "${prior.agent}"` : "a generic subagent";
 					throw new Error(`Subagent "${name}" runs as ${was}; omit \`agent\` to continue it, or use another name.`);
 				}
+			}
+			if (source && transport && !transport.supportsFromFile) {
+				throw new Error(`\`${transport.param}\` cannot start from a session file, so \`fork\` cannot target it.`);
 			}
 
 			const agentName = params.agent ?? prior?.agent ?? source?.agent;
@@ -330,8 +351,17 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 			const ownTools = params.tools ?? prior?.tools ?? source?.tools;
 			const tools = ownTools ?? agent?.tools;
 
-			const priorFile = prior && fs.existsSync(prior.sessionFile) ? path.resolve(prior.sessionFile) : undefined;
-			const priorRun = prior?.transport ? { value: prior.transport.value, continues: priorFile !== undefined } : undefined;
+			const priorFile = usableSessionFile(prior?.sessionFile);
+			if (prior && !priorFile) {
+				const why = prior.sessionFile ? "its session file is gone" : "it has no local session file";
+				throw new Error(`Subagent "${name}" cannot continue because ${why}; use another name to start a new one.`);
+			}
+			if (switching && transport && !transport.supportsFromFile) {
+				throw new Error(`\`${transport.param}\` cannot start from a session file, so subagent "${name}" cannot switch to it.`);
+			}
+			const sameTransport = Boolean(transport && prior?.transport && prior.transport.param === transport.param);
+			const priorRun = sameTransport ? { value: prior!.transport!.value, continues: true } : undefined;
+			const seedFile = transport ? (source?.sessionFile ?? (switching ? priorFile : undefined)) : undefined;
 			const transportValue = transport?.resolve
 				? transport.resolve(params[transport.param], { cwd, prior: priorRun })
 				: transport && params[transport.param];
@@ -358,7 +388,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 			const sessionId = ctx.sessionManager.getSessionId();
 			const sessionDir = path.resolve(SESSIONS_ROOT, sessionId);
 			const thread: ThreadDetails | undefined =
-				name === undefined ? undefined : { name, agent: agent?.name, prompt: prior && priorFile ? prior.prompts + 1 : 1, ...(ownTools ? { tools: ownTools } : {}) };
+				name === undefined ? undefined : { name, agent: agent?.name, prompt: prior ? prior.prompts + 1 : 1, ...(ownTools ? { tools: ownTools } : {}) };
 			const details = () => detailsFor(run, agent?.source, thread, transportRef);
 			const deferred = params.defer === true && canDefer(ctx.mode);
 			const { hasUI } = ctx; // a deferred run can outlive this ctx through a /reload
@@ -396,21 +426,28 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 					const startFile = priorFile ?? source?.sessionFile;
 					const startText = startFile ? await fs.promises.readFile(startFile, "utf-8").catch(() => "") : "";
 					if (thread && startFile) thread.after = lastEntryId(startText);
-					const priorCwd = priorFile && rawCwd && !transport ? sessionCwd(startText) : undefined;
+					const sameLocal = !transport && !prior?.transport;
+					const priorCwd = priorFile && rawCwd && sameLocal ? sessionCwd(startText) : undefined;
 					const sameCwd = !rawCwd || (priorCwd !== undefined && path.resolve(priorCwd) === cwd);
 					const continuedCwd =
-						!rawCwd && priorFile && !transport && path.dirname(priorFile) === sessionDir && sameCwd ? sessionCwd(startText) : undefined;
+						!rawCwd && priorFile && sameLocal && path.dirname(priorFile) === sessionDir && sameCwd ? sessionCwd(startText) : undefined;
 					const childCwd = continuedCwd ? path.resolve(continuedCwd) : cwd;
-					if (source) {
-						args.push("--fork", source.sessionFile);
-					} else if (!priorFile) {
-						args.push("--name", `subagent: ${name ? `${name}: ` : ""}${oneLine(params.task, 60)}`);
-					} else if (path.dirname(priorFile) === sessionDir && sameCwd) {
-						args.push("--session", priorFile);
-						const now = new Date();
-						await fs.promises.utimes(sessionDir, now, now).catch(() => {}); // appending does not bump the dir mtime pruning reads
-					} else {
-						args.push("--fork", priorFile); // inherited from a forked parent, or moved to another cwd
+					if (!transport) {
+						if (source) {
+							args.push("--fork", source.sessionFile);
+						} else if (!priorFile) {
+							args.push("--name", `subagent: ${name ? `${name}: ` : ""}${oneLine(params.task, 60)}`);
+						} else if (sameLocal && path.dirname(priorFile) === sessionDir && sameCwd) {
+							args.push("--session", priorFile);
+							const now = new Date();
+							await fs.promises.utimes(sessionDir, now, now).catch(() => {}); // appending does not bump the dir mtime pruning reads
+						} else {
+							args.push("--fork", priorFile); // inherited from a forked parent, moved to another cwd, or switched from a transport
+						}
+					} else if (sameTransport && priorFile) {
+						// Real transports continue via `prior`; this keeps in-process test transports working.
+						// Cross-place seeds omit `--fork` here so they reach a transport only via `spec.fromFile`.
+						args.push("--fork", priorFile);
 					}
 					if (agent?.systemPrompt.trim()) {
 						tmp = await writeTempPrompt(agent.name, agent.systemPrompt);
@@ -443,7 +480,13 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 						run.activity = "starting";
 					}
 					const invocation = getPiInvocation(args);
-					const spec = { model: subagentModel, thinking: agent?.thinking, tools, systemPrompt: agent?.systemPrompt };
+					const spec = {
+						model: subagentModel,
+						thinking: agent?.thinking,
+						tools,
+						systemPrompt: agent?.systemPrompt,
+						...(seedFile ? { fromFile: seedFile } : {}),
+					};
 					await runChild({
 						run,
 						createChild: transport ? (o) => transport.createChild(o, transportValue, spec) : undefined,
@@ -472,7 +515,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				}
 
 				const footers = [
-					thread ? threadFooter(thread, prior !== undefined && !priorFile) : undefined,
+					thread ? threadFooter(thread) : undefined,
 					transport?.describe ? `[${transport.param} · ${transport.describe(transportValue)}]` : undefined,
 				].filter((line) => line !== undefined);
 				const footer = footers.length > 0 ? `\n\n${footers.join("\n")}` : "";
@@ -630,23 +673,36 @@ function parseRef(text: string, requireSigil = false): { ref?: RunRef; rest: str
 	return { ref, rest: trimmed.slice(match[0].length).trim() };
 }
 
-// A fork copies a finished session file, so its source must be a local thread that is not writing
-// to it; keeping agent and model is what lets the copy reuse the source's prompt cache.
+function usableSessionFile(file: string | undefined): string | undefined {
+	if (!file) return undefined;
+	const resolved = path.resolve(file);
+	try {
+		const stat = fs.statSync(resolved);
+		return stat.isFile() && stat.size > 0 ? resolved : undefined;
+	} catch {
+		return undefined;
+	}
+}
+
+// A fork copies a finished session file, so its source must not be writing to it;
+// keeping agent and model is what lets the copy reuse the source's prompt cache.
 function forkSource(
 	ctx: ExtensionContext,
 	registry: SubagentState["registry"],
 	name: string,
-	call: { name?: string; prior?: ThreadRef; transport?: SubagentTransport; agent?: string },
-): ThreadRef {
-	const source = findThread(ctx.sessionManager.getBranch(), name.trim());
+	call: { name?: string; prior?: ThreadRef; agent?: string },
+): ThreadRef & { sessionFile: string } {
+	const target = name.trim();
+	const source = findThread(ctx.sessionManager.getBranch(), target);
 	if (call.prior) throw new Error(`Subagent "${call.name}" already exists; omit \`fork\` to continue it, or use another name.`);
-	if (!source || !fs.existsSync(source.sessionFile)) throw new Error(`No finished subagent "${name}" to fork from.`);
-	if (registry.liveNamed(name.trim())) throw new Error(`Subagent "${name}" is still running; fork it once it has finished.`);
-	if (source.transport || call.transport) throw new Error("`fork` works only between local subagents.");
+	if (registry.liveNamed(target)) throw new Error(`Subagent "${name}" is still running; fork it once it has finished.`);
+	if (!source) throw new Error(`No finished subagent "${name}" to fork from.`);
+	const sessionFile = usableSessionFile(source.sessionFile);
+	if (!sessionFile) throw new Error(`Subagent "${name}" has no local session file to fork from.`);
 	if (call.agent !== undefined && call.agent !== source.agent) {
 		throw new Error(`Subagent "${name}" runs as ${source.agent ? `agent "${source.agent}"` : "a generic subagent"}; omit \`agent\` to fork it.`);
 	}
-	return { ...source, sessionFile: path.resolve(source.sessionFile) };
+	return { ...source, sessionFile };
 }
 
 const refLabel = (ref: RunRef) => ("id" in ref ? `#${ref.id}` : `@${ref.name}`);

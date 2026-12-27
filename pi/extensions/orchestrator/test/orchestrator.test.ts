@@ -649,13 +649,13 @@ if (verdict.is === "land") await land(verdict, { repair: implementer });`;
 			fs.writeFileSync(path.join(dir, "unknown.js"), 'await agent("reasoner", { bogus: {} }).spec();');
 			fs.writeFileSync(path.join(dir, "many.js"), 'await agent("reasoner", { container: {}, bare: {} }).spec();');
 			fs.writeFileSync(path.join(dir, "stuck.js"), 'await agent("reasoner", { unresumable: {} }).spec();');
-			fs.writeFileSync(path.join(dir, "forked.js"), 'await agent("reasoner", { container: {}, from: "x" }).spec();');
+			fs.writeFileSync(path.join(dir, "forked.js"), 'await agent("reasoner", { bare: {}, from: "x" }).spec();');
 			const wt = worktree("bad");
 			const start = (flow: string) => say(session, delegate({ name: "bad", goal: "x", worktree: wt, flow }));
 			assert.match(await start("unknown"), /Unknown option for reasoner: bogus\. Known: as, model, tools, asks, from, minutes, container, bare, unresumable\./);
 			assert.match(await start("many"), /reasoner cannot use more than one transport \(container, bare\)\./);
 			assert.match(await start("stuck"), /reasoner cannot use `unresumable`: that transport cannot continue named subagents\./);
-			assert.match(await start("forked"), /reasoner cannot use `from` with `container`: `fork` works only between local subagents\./);
+			assert.match(await start("forked"), /reasoner cannot use `from` with `bare`: that transport cannot start from a session file\./);
 			assert.match(await say(session, "script:return (await tools.tasks({})).tasks.length;"), /saw: [^]*0/);
 		} finally {
 			await session.close();
@@ -730,6 +730,59 @@ for (;;) {
 			assert.equal(bare.cwd, wt);
 			assert.equal(bare.edits, undefined);
 			assert.equal(bare.worktree, undefined);
+		} finally {
+			await session.close();
+		}
+	});
+
+	test("a flow's from works across local and transport scouts", async () => {
+		const { main, worktree } = makeRepo("from-transport");
+		const session = open(main);
+		const log = path.join(sandbox.agentDir, "from-transport.jsonl");
+		try {
+			await command(session, "/orchestrator");
+			const dir = await flowsDir(session);
+			await say(session, `subagent:${JSON.stringify({ name: "local-area", agent: "scout", task: "look at the local area" })}`);
+			const localDetails = session.events
+				.filter((e) => e.type === "tool_execution_end" && e.toolName === "subagent" && e.result?.details?.thread?.name === "local-area")
+				.map((e) => e.result.details)
+				.at(-1);
+			const localFile: string = localDetails.sessionFile;
+			const localBefore = fs.readFileSync(localFile, "utf-8");
+			const boxedFlow = `const scout = agent("scout", { from: task.from, container: { tag: "scout", logFile: args.log } });
+const reasoner = agent("reasoner", { asks: scout });
+await reasoner.spec({ brief: await scout.brief() });`;
+			fs.writeFileSync(path.join(dir, "boxed-from.js"), boxedFlow);
+			await say(session, delegate({ name: "from-boxed", goal: "REVIEW", worktree: worktree("from-boxed"), flow: "boxed-from", from: "local-area", args: { log } }));
+			assert.match((await taskMessage(session, 0)).text, /waits for your review/);
+			const entries = fs.readFileSync(log, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+			const scoutEntry = entries.find((entry) => entry.tag === "scout");
+			assert.ok(scoutEntry, JSON.stringify(entries));
+			assert.equal(scoutEntry.fromFile, localFile);
+			const boxedRuns = session.events
+				.filter((e) => e.type === "entry_appended" && e.entry?.customType === "subagent-run")
+				.map((e) => e.entry.data.details);
+			const boxedScout = boxedRuns.find((run) => run.thread?.name === "from-boxed-scout" && run.transport?.param === "container");
+			assert.ok(boxedScout, JSON.stringify(boxedRuns.map((run) => [run.thread?.name, run.transport?.param])));
+			assert.match(fs.readFileSync(boxedScout.sessionFile, "utf-8"), /look at the local area/);
+			assert.equal(fs.readFileSync(localFile, "utf-8"), localBefore);
+
+			await say(session, `subagent:${JSON.stringify({ name: "box-area", agent: "scout", task: "look at the boxed area", container: { tag: "pre" } })}`);
+			const boxDetails = session.events
+				.filter((e) => e.type === "tool_execution_end" && e.toolName === "subagent" && e.result?.details?.thread?.name === "box-area")
+				.map((e) => e.result.details)
+				.at(-1);
+			const boxFile: string = boxDetails.sessionFile;
+			const boxBefore = fs.readFileSync(boxFile, "utf-8");
+			await say(session, delegate({ name: "from-local", goal: "REVIEW", worktree: worktree("from-local"), flow: "default", from: "box-area" }));
+			assert.match((await taskMessage(session, 1)).text, /waits for your review/);
+			const localRuns = session.events
+				.filter((e) => e.type === "entry_appended" && e.entry?.customType === "subagent-run")
+				.map((e) => e.entry.data.details);
+			const localScout = localRuns.find((run) => run.thread?.name === "from-local-scout" && run.transport === undefined);
+			assert.ok(localScout, JSON.stringify(localRuns.map((run) => [run.thread?.name, run.transport?.param])));
+			assert.match(fs.readFileSync(localScout.sessionFile, "utf-8"), /look at the boxed area/);
+			assert.equal(fs.readFileSync(boxFile, "utf-8"), boxBefore);
 		} finally {
 			await session.close();
 		}

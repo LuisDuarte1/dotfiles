@@ -60,6 +60,7 @@ export default function (pi: ExtensionAPI) {
 					edits: Type.Optional(Type.Boolean()),
 				}),
 				label: (value, agent) => `${agent ?? "subagent"} @${(value as ContainerValue).tag ?? "box"}`,
+				supportsFromFile: true,
 				forTask(value, { worktree, files, edits }) {
 					return { ...(value as Record<string, unknown>), worktree, files, edits };
 				},
@@ -82,7 +83,7 @@ export default function (pi: ExtensionAPI) {
 					};
 				},
 				describe: (value) => `run ${(value as ContainerValue).run ?? 1} in ${(value as ContainerValue).tag ?? "box"}`,
-				createChild(options, value) {
+				createChild(options, value, spec) {
 					const v = value as ContainerValue;
 					const base = path.join(process.env.PI_CODING_AGENT_DIR ?? os.tmpdir(), "fake-container");
 					fs.mkdirSync(base, { recursive: true });
@@ -94,7 +95,7 @@ export default function (pi: ExtensionAPI) {
 						fs.mkdirSync(path.dirname(target), { recursive: true });
 						fs.copyFileSync(file, target);
 					}
-					if (v.logFile) log(v.logFile, { run: v.run, worktree: v.worktree, cwd: options.cwd, files: v.files, edits: v.edits, tag: v.tag });
+					if (v.logFile) log(v.logFile, { run: v.run, worktree: v.worktree, cwd: options.cwd, files: v.files, edits: v.edits, tag: v.tag, ...(spec.fromFile ? { fromFile: spec.fromFile } : {}) });
 					const childAgentDir = path.join(runRoot, "agent");
 					const handovers = path.join(childAgentDir, "extensions", "handovers");
 					fs.mkdirSync(handovers, { recursive: true });
@@ -105,7 +106,8 @@ export default function (pi: ExtensionAPI) {
 					const previous = process.env.PI_CODING_AGENT_DIR;
 					try {
 						process.env.PI_CODING_AGENT_DIR = childAgentDir;
-						child = new RpcChild({ ...options, cwd: copy });
+						const args = spec.fromFile ? [...options.args, "--fork", spec.fromFile] : options.args;
+						child = new RpcChild({ ...options, args, cwd: copy });
 					} finally {
 						if (previous === undefined) delete process.env.PI_CODING_AGENT_DIR;
 						else process.env.PI_CODING_AGENT_DIR = previous;

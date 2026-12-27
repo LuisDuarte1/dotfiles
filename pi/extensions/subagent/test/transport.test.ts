@@ -73,16 +73,170 @@ test("a named subagent keeps its transport, which derives each follow-up from th
 test("a named subagent cannot switch between local and a transport, or use one that cannot continue", async () => {
 	const session = new RpcSession(sandbox);
 	try {
-		await session.prompt("delegate NAME=here first");
-		const local = await session.prompt("delegate NAME=here VIA=remote:{} second");
-		assert.match(text(local), /^Subagent "here" runs locally; omit `remote` to continue it, or use another name\./);
+		const bare = await session.prompt("delegate NAME=bare VIA=plain:{} first");
+		assert.match(text(bare), /^`name` cannot be combined with `plain` yet\./);
 
 		await session.prompt("delegate NAME=away VIA=remote:{} first");
 		const plain = await session.prompt("delegate NAME=away VIA=plain:{} second");
-		assert.match(text(plain), /^Subagent "away" runs with `remote`; omit `plain` to continue it/);
+		assert.match(text(plain), /^`name` cannot be combined with `plain` yet\./);
 
-		const bare = await session.prompt("delegate NAME=bare VIA=plain:{} first");
-		assert.match(text(bare), /^`name` cannot be combined with `plain` yet\./);
+		const conflict = await session.prompt("delegate LOCAL VIA=remote:{} first");
+		assert.match(text(conflict), /^`local` cannot be combined with `remote`\./);
+
+		const many = await session.prompt("delegate VIA=remote:{} VIA=other:{} first");
+		assert.match(text(many), /^Pass at most one transport, not `remote` and `other`\./);
+
+		await session.prompt("delegate NAME=here first");
+		const unseeded = await session.prompt("delegate NAME=here VIA=unseeded:{} second");
+		assert.match(text(unseeded), /^`unseeded` cannot start from a session file, so subagent "here" cannot switch to it\./);
+
+		const forked = await session.prompt("delegate FORK=here VIA=unseeded:{} second");
+		assert.match(text(forked), /^`unseeded` cannot start from a session file, so `fork` cannot target it\./);
+	} finally {
+		await session.close();
+	}
+});
+
+test("a fork works across local and transports, keeps model and tools, and leaves the source untouched", async () => {
+	const session = new RpcSession(sandbox);
+	const log = path.join(sandbox.agentDir, "fork-transport.jsonl");
+	try {
+		const loc = await session.prompt("delegate NAME=loc MODEL=fake/alternate TOOLS=read DECLARED");
+		const locFile: string = loc.result.details.sessionFile;
+		const locBefore = fs.readFileSync(locFile, "utf-8");
+		assert.equal(text(loc), 'declared: read\n\n[subagent "loc" · new]');
+
+		const rem = await session.prompt(`delegate NAME=rem FORK=loc VIA=remote:{"logFile":${JSON.stringify(log)}} second`);
+		assert.match(text(rem), /child done; users=\["second"\]/);
+		assert.equal(rem.result.details.model, "fake/alternate");
+		assert.notEqual(rem.result.details.sessionFile, locFile);
+		assert.match(fs.readFileSync(rem.result.details.sessionFile, "utf-8"), /declared: read/);
+		assert.equal(fs.readFileSync(locFile, "utf-8"), locBefore);
+		let entries = fs.readFileSync(log, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.equal(entries[0].fromFile, locFile);
+		assert.equal(entries[0].from, undefined);
+		assert.equal(entries[0].model, "fake/alternate");
+		assert.deepEqual(entries[0].tools, ["read"]);
+
+		const remTools = await session.prompt("delegate NAME=rem DECLARED");
+		assert.equal(text(remTools), 'declared: read\n\n[subagent "rem" · continued, prompt 2]\n[remote · run 2 in work]');
+		entries = fs.readFileSync(log, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.equal(entries[1].from, 1);
+		assert.equal(entries[1].fromFile, undefined);
+
+		const remFile: string = remTools.result.details.sessionFile;
+		const remBefore = fs.readFileSync(remFile, "utf-8");
+		const back = await session.prompt("delegate NAME=back FORK=rem third");
+		assert.match(text(back), /child done; users=\["second","DECLARED","third"\]/);
+		assert.equal(back.result.details.model, "fake/alternate");
+		assert.equal(back.result.details.transport, undefined);
+		assert.equal(fs.readFileSync(remFile, "utf-8"), remBefore);
+		const backTools = await session.prompt("delegate NAME=back DECLARED");
+		assert.match(text(backTools), /declared: read/);
+
+		const rem2 = await session.prompt(`delegate NAME=rem2 FORK=rem VIA=remote:{"logFile":${JSON.stringify(log)}} fourth`);
+		assert.match(text(rem2), /child done; users=\["second","DECLARED","fourth"\]/);
+		assert.equal(rem2.result.details.model, "fake/alternate");
+		assert.equal(fs.readFileSync(remFile, "utf-8"), remBefore);
+		entries = fs.readFileSync(log, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.equal(entries.at(-1).fromFile, remFile);
+		assert.equal(entries.at(-1).from, undefined);
+
+		const original = await session.prompt("delegate NAME=loc fifth");
+		assert.doesNotMatch(text(original), /second/);
+
+		const blind = await session.prompt('delegate NAME=blind VIA=remote:{"noSessionFile":true} first');
+		assert.equal(blind.result.details.status, "done");
+		const bad = await session.prompt("delegate NAME=bad FORK=blind second");
+		assert.match(text(bad), /^Subagent "blind" has no local session file to fork from\./);
+	} finally {
+		await session.close();
+	}
+});
+
+test("a named subagent can switch between local and transports and keeps its history, model, and tools", async () => {
+	const session = new RpcSession(sandbox);
+	const log = path.join(sandbox.agentDir, "switch-transport.jsonl");
+	const sub = path.join(sandbox.cwd, "sub");
+	fs.mkdirSync(sub, { recursive: true });
+	try {
+		const first = await session.prompt("delegate NAME=traveler MODEL=fake/alternate TOOLS=read first");
+		const localFile1: string = first.result.details.sessionFile;
+		const localBefore = fs.readFileSync(localFile1, "utf-8");
+
+		const remote = await session.prompt(`delegate NAME=traveler VIA=remote:{"logFile":${JSON.stringify(log)}} second`);
+		assert.equal(text(remote), 'child done; users=["second"]\n\n[subagent "traveler" · continued, prompt 2]\n[remote · run 1 in work]');
+		assert.equal(remote.result.details.model, "fake/alternate");
+		assert.equal(fs.readFileSync(localFile1, "utf-8"), localBefore);
+		let entries = fs.readFileSync(log, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.equal(entries[0].fromFile, localFile1);
+		assert.equal(entries[0].from, undefined);
+
+		const follow = await session.prompt("delegate NAME=traveler third");
+		assert.equal(text(follow), 'child done; users=["second","third"]\n\n[subagent "traveler" · continued, prompt 3]\n[remote · run 2 in work]');
+		entries = fs.readFileSync(log, "utf-8").trim().split("\n").map((line) => JSON.parse(line));
+		assert.equal(entries[1].from, 1);
+		assert.equal(entries[1].fromFile, undefined);
+		const remoteFile: string = follow.result.details.sessionFile;
+		const remoteBefore = fs.readFileSync(remoteFile, "utf-8");
+
+		const other = await session.prompt("delegate NAME=traveler VIA=other:{} fourth");
+		assert.equal(text(other), 'child done; users=["second","third","fourth"]\n\n[subagent "traveler" · continued, prompt 4]\n[other · run 1 in work]');
+		assert.equal(fs.readFileSync(remoteFile, "utf-8"), remoteBefore);
+
+		const local = await session.prompt(`delegate NAME=traveler LOCAL CWD=${sub} PWD`);
+		assert.equal(text(local), `pwd=${sub}; users=["first","second","third","fourth","PWD"]\n\n[subagent "traveler" · continued, prompt 5]`);
+		assert.equal(local.result.details.transport, undefined);
+		assert.equal(local.result.details.model, "fake/alternate");
+		const localFile2: string = local.result.details.sessionFile;
+
+		const stayed = await session.prompt("delegate NAME=traveler DECLARED");
+		assert.equal(text(stayed), 'declared: read\n\n[subagent "traveler" · continued, prompt 6]');
+		assert.equal(stayed.result.details.sessionFile, localFile2);
+	} finally {
+		await session.close();
+	}
+});
+
+test("continuing a named subagent whose session file is gone or missing fails before starting a child, both locally and on a transport", async () => {
+	const session = new RpcSession(sandbox);
+	try {
+		const goneLocal = await session.prompt("delegate NAME=gone-local first");
+		const goneLocalFile: string = goneLocal.result.details.sessionFile;
+		fs.unlinkSync(goneLocalFile);
+		const goneLocalText = /Subagent "gone-local" cannot continue because its session file is gone; use another name to start a new one\./;
+		const localRetry = await session.prompt("delegate NAME=gone-local second");
+		assert.match(text(localRetry), goneLocalText);
+		assert.equal(localRetry.result.details?.runId, undefined);
+		const localRemote = await session.prompt("delegate NAME=gone-local VIA=remote:{} second");
+		assert.match(text(localRemote), goneLocalText);
+		assert.equal(localRemote.result.details?.runId, undefined);
+		const localFork = await session.prompt("delegate NAME=new-fork FORK=gone-local second");
+		assert.match(text(localFork), /Subagent "gone-local" has no local session file to fork from\./);
+		assert.equal(localFork.result.details?.runId, undefined);
+
+		const goneRemote = await session.prompt("delegate NAME=gone-remote VIA=remote:{} first");
+		const goneRemoteFile: string = goneRemote.result.details.sessionFile;
+		fs.unlinkSync(goneRemoteFile);
+		const goneRemoteText = /Subagent "gone-remote" cannot continue because its session file is gone; use another name to start a new one\./;
+		const remoteRetry = await session.prompt("delegate NAME=gone-remote second");
+		assert.match(text(remoteRetry), goneRemoteText);
+		assert.equal(remoteRetry.result.details?.runId, undefined);
+		const remoteLocal = await session.prompt("delegate NAME=gone-remote LOCAL second");
+		assert.match(text(remoteLocal), goneRemoteText);
+		assert.equal(remoteLocal.result.details?.runId, undefined);
+
+		await session.prompt('delegate NAME=blind VIA=remote:{"noSessionFile":true} first');
+		const blindText = /Subagent "blind" cannot continue because it has no local session file; use another name to start a new one\./;
+		const blindRetry = await session.prompt("delegate NAME=blind second");
+		assert.match(text(blindRetry), blindText);
+		assert.equal(blindRetry.result.details?.runId, undefined);
+		const blindLocal = await session.prompt("delegate NAME=blind LOCAL second");
+		assert.match(text(blindLocal), blindText);
+		assert.equal(blindLocal.result.details?.runId, undefined);
+		const blindOther = await session.prompt("delegate NAME=blind VIA=other:{} second");
+		assert.match(text(blindOther), blindText);
+		assert.equal(blindOther.result.details?.runId, undefined);
 	} finally {
 		await session.close();
 	}
