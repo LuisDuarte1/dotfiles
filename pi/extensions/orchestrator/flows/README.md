@@ -3,9 +3,9 @@
 A flow is the script that takes a task from goal to push: who does what, in which order. It is the body of an async
 function, so `await` works and nothing is imported. Two ship, and either is a good start for your own:
 
-- `default.js`: a scout reads the code and briefs the reasoner, who can only ask. For an expensive reasoner.
-- `direct.js`: the reasoner reads the code itself. For a cheap one, or a small change. A task runs this one unless `flow` or
-  the repo's config says otherwise.
+- `default.js`: a scout reads the code and briefs the reasoner, who looks up small things itself (`read`, `grep`, `find`,
+  `ls`) and asks the scout for the rest. A task runs this one unless `flow` or the repo's config says otherwise.
+- `direct.js`: the reasoner reads the code itself. For a cheap one, or a small change.
 
 ## Where they live
 
@@ -15,7 +15,7 @@ The first file called `<name>.js` wins, in this order:
 2. `~/.pi/agent/orchestrator.d/flows/`, for every session. Move a flow here once it has proved itself.
 3. This folder.
 
-This also holds for the flows that ship: a `direct.js` of your own replaces the loop for everything that follows. A repo picks
+This also holds for the flows that ship: a `default.js` of your own replaces the loop for everything that follows. A repo picks
 its default with `flow` in its config, and what that flow gets with `args`.
 
 Each task runs its own copy, `<session>/<task>/flow.js`. To change a task that has started, stop it or let it wait, edit that
@@ -32,7 +32,7 @@ first difference stay done, all later ones run again. A new model or tool list c
 | `tools` | The only tools it gets, instead of those in its file. It cannot call any other |
 | `asks` | An agent that answers its questions. It then has the tool `ask_scout`, and no other one unless `tools` says so |
 | `as` | Another name, when one role is used twice; if this role has no model of its own, it uses the model that the role named here would get |
-| `from` | Name of a finished subagent of the same role to start from as a copy; `task.from` is what `delegate` got |
+| `from` | Name of a finished subagent of the same role to start from as a copy; `task.from` is what `delegate` got (`scout` in `default` when no flow is named, `reasoner` in `direct`) |
 | `minutes` | Time limit in minutes per prompt before you are woken to look: a number for all its prompts, or an object per kind (`brief`, `answers`, `spec`, `judge`, `build`, `conflict`, `repair`, `ask`) |
 | `<transport>` | Any parameter registered on `subagent:transports` (e.g. a container); unknown options are refused in rehearsal |
 

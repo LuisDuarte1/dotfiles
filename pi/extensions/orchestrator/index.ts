@@ -36,7 +36,7 @@ const STATUS_KEY = "orchestrator";
 const TOOLS = ["delegate", "tasks"];
 const NAME = /^[A-Za-z0-9][\w.-]{0,57}$/;
 const THREAD_NAME_MAX = 64;
-const DEFAULT_FLOW = "direct";
+const DEFAULT_FLOW = "default";
 const READING = ["read", "bash", "grep", "find", "ls"];
 const STATE_KEY = Symbol.for("pi.orchestrator.state");
 const STATE_VERSION = 1;
@@ -322,7 +322,7 @@ export default function orchestrator(pi: ExtensionAPI) {
 			name: "delegate",
 			label: "Delegate",
 			description: [
-				"Run one change from goal to push in the background: a reasoner writes a spec, with a scout that reads for it if the flow has one, an implementer builds it, scripts check, commit, rebase, test and measure it, and the reasoner judges the result and lands, revises or drops it.",
+				"Run one change from goal to push in the background: by default (`default` flow), a scout reads and briefs and a reasoner writes a spec, an implementer builds it, scripts check, commit, rebase, test and measure it, and the reasoner judges the result and lands, revises or drops it.",
 				"The call returns at once. One message arrives when the task has ended, or earlier when its spec needs your review or the reasoner has a question.",
 				"The steps are a flow, a short script: `flow` picks another one, `args` sets what it takes, such as other models.",
 				"Start a task with `name`, `goal` and `worktree`. Continue one that waits, failed or was stopped with `name` and, when needed, `answer` or `accept`.",
@@ -335,9 +335,9 @@ export default function orchestrator(pi: ExtensionAPI) {
 				context: Type.Optional(Type.String({ description: "What the code does not say: measurements, decisions, related work, rules the user gave." })),
 				worktree: Type.Optional(Type.String({ description: "Absolute path of a git worktree on a branch of its own. Required for a new task." })),
 				base: Type.Optional(Type.String({ description: "Branch to land on, when it is not the repo config's." })),
-				flow: Type.Optional(Type.String({ description: "Name of the flow, when it is not the default. For a task that exists: replaces its flow, and the steps before the first difference stay done." })),
+				flow: Type.Optional(Type.String({ description: "Name of the flow, when it is not the default (`default`, unless the repo config names another, such as `direct`). For a task that exists: replaces its flow, and the steps before the first difference stay done." })),
 				args: Type.Optional(Type.Record(Type.String(), Type.Any(), { description: 'What the flow reads from `args`, for example { "implementer": "provider/model-id" }.' })),
-				from: Type.Optional(Type.String({ description: 'Name of a finished subagent that has read the area; the role that reads in the flow starts as its copy, so it must be a "scout" for `default` and a "reasoner" for `direct`.' })),
+				from: Type.Optional(Type.String({ description: 'Name of a finished subagent that has read the area; the role that reads in the flow starts as its copy, so it must be a "scout" when no flow is named (the default flow `default`), and a "reasoner" for `direct`.' })),
 				answer: Type.Optional(Type.String({ description: "For a task that waits: the answer to the reasoner's question, or what to change in the spec." })),
 				accept: Type.Optional(Type.Boolean({ description: "For a spec that waits for your review: build it as it is." })),
 				stop: Type.Optional(Type.Boolean({ description: "Stop a running task. It can be continued later." })),

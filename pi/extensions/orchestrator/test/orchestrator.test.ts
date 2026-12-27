@@ -222,8 +222,8 @@ describe("orchestrator", { concurrency: 8 }, () => {
 		}
 	});
 
-	test("a delegated change lands, and one message tells the orchestrator", async () => {
-		const { main, worktree, landed } = makeRepo("lands");
+	test("a delegated change lands with the flow of the repo config, and one message tells the orchestrator", async () => {
+		const { main, worktree, landed } = makeRepo("lands", { check: "true", test: "grep -q change app.txt", measure: "echo 42 ms", flow: "direct" });
 		const session = open(main);
 		try {
 			await command(session, "/orchestrator");
@@ -248,25 +248,25 @@ describe("orchestrator", { concurrency: 8 }, () => {
 		fs.mkdirSync(dir, { recursive: true });
 		return dir;
 	};
-	test("with the default flow the reasoner decides from a brief and from answers, and has no other tool", async () => {
+	test("a task that names no flow gets a scout, and its reasoner decides from a brief, from answers and from what it looks up", async () => {
 		const { main, worktree, landed } = makeRepo("briefs");
 		const session = open(main);
 		try {
 			await command(session, "/orchestrator");
 			const root = path.dirname(await flowsDir(session));
-			assert.match(await say(session, delegate({ name: "brief", goal: "CURIOUS", worktree: worktree("brief"), flow: "default" })), /\(scout\.brief > reasoner\.spec > implementer\.build > verify > reasoner\.judge > land\)/);
+			assert.match(await say(session, delegate({ name: "brief", goal: "CURIOUS", worktree: worktree("brief") })), /\(scout\.brief > reasoner\.spec > implementer\.build > verify > reasoner\.judge > land\)/);
 			const { text, details } = await taskMessage(session, 0);
 			assert.equal(details.status, "landed", text);
-			assert.match(text, /2 app\.txt after the change[^]*flow `default`, 1 spec, \$0\.\d+ \([^)]*scout on fake\/scout \$0\.0/);
+			assert.match(text, /2 app\.txt after the change[^]*flow `default` \(reasoner with read, grep, find, ls, ask_scout\), 1 spec, \$0\.\d+ \([^)]*scout on fake\/scout \$0\.0/);
 			assert.match(fs.readFileSync(path.join(root, "brief", "spec-1.md"), "utf-8"), /1 start in the brief, 1 app\.txt before the change/);
 			assert.match(fs.readFileSync(path.join(root, "brief", "brief-1.md"), "utf-8"), /^The app\.\n``` app\.txt:1-1\n1 start\n```\n$/);
 			assert.notEqual(landed("brief"), "");
 			const runs = session.events.filter((e) => e.type === "entry_appended" && e.entry?.customType === "subagent-run").map((e) => e.entry.data.details);
 			const reasoner = runs.filter((run) => run.agent === "reasoner");
-			assert.deepEqual(reasoner.map((run) => run.thread.tools), [["ask_scout"], ["ask_scout"], ["ask_scout"], ["ask_scout"]]);
+			assert.deepEqual(reasoner.map((run) => run.thread.tools), Array(4).fill(["read", "grep", "find", "ls", "ask_scout"]));
 			assert.equal(new Set(reasoner.map((run) => run.sessionFile)).size, 1, "the session that wrote the spec also judges");
 			const first = JSON.parse(fs.readFileSync(reasoner[0].sessionFile, "utf-8").split("\n").find((line) => line.includes("toolsAdded")) ?? "{}");
-			assert.deepEqual(first.message.toolsAdded.map((tool: { name: string }) => tool.name), ["ask_scout"]);
+			assert.deepEqual(first.message.toolsAdded.map((tool: { name: string }) => tool.name).sort(), ["ask_scout", "find", "grep", "ls", "read"]);
 		} finally {
 			await session.close();
 		}
@@ -393,7 +393,7 @@ await land(await reasoner.judge(work));`;
 		try {
 			await command(session, "/orchestrator");
 			const root = path.dirname(await flowsDir(session));
-			await say(session, delegate({ name: "late", goal: "ASK", worktree: worktree("late") }));
+			await say(session, delegate({ name: "late", goal: "ASK", worktree: worktree("late"), flow: "direct" }));
 			assert.match((await taskMessage(session, 0)).text, /There is no hit rate/);
 			const copy = path.join(root, "late", "flow.js");
 			const line = "const verdict = await reasoner.judge(work);";
@@ -511,7 +511,7 @@ if (verdict.is === "land") await land(verdict, { repair: implementer });`;
 		try {
 			await command(session, "/orchestrator");
 			await say(session, `subagent:${JSON.stringify({ name: "reader", agent: "reasoner", task: "read the parser" })}`);
-			await say(session, delegate({ name: "one", goal: "REVIEW", worktree: worktree("one"), from: "reader" }));
+			await say(session, delegate({ name: "one", goal: "REVIEW", worktree: worktree("one"), flow: "direct", from: "reader" }));
 			assert.match((await taskMessage(session, 0)).text, /Goal of: REVIEW \(2 prompts\)/);
 		} finally {
 			await session.close();

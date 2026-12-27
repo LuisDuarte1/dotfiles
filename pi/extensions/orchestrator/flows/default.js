@@ -1,7 +1,7 @@
-// The scout reads and holds the context, the reasoner only decides: it gets a brief, asks for what is
-// missing, writes the spec and judges the result. For an expensive reasoner, whose bill is mostly reading.
+// The scout reads and briefs; the reasoner gets the brief, looks up small things itself, and asks the
+// scout for the rest. Cheaper than a reasoner that reads everything itself, with fewer round trips.
 const scout = agent("scout", { model: args.scout, from: task.from });
-const reasoner = agent("reasoner", { model: args.reasoner, asks: scout });
+const reasoner = agent("reasoner", { model: args.reasoner, asks: scout, tools: ["read", "grep", "find", "ls", "ask_scout"] });
 const implementer = agent("implementer", { model: args.implementer });
 
 let spec = await reasoner.spec({ brief: await scout.brief() });

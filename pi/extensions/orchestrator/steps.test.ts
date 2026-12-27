@@ -395,7 +395,16 @@ test("with a scout the reasoner gets a brief, asks, and judges the whole diff in
 	assert.equal(t.status, "landed", t.why ?? "");
 	assert.deepEqual(prompts.map((p) => p.role), ["scout", "reasoner", "scout", "reasoner", "implementer", "reasoner", "scout", "reasoner"]);
 	assert.deepEqual(steps(t), ["brief", "spec", "build", "check", "test", "judge", "land"]);
-	assert.deepEqual(equipped.map((tools) => tools?.join()), [undefined, "ask_scout", undefined, "ask_scout", undefined, "ask_scout", undefined, "ask_scout"]);
+	assert.deepEqual(equipped.map((tools) => tools?.join()), [
+		undefined,
+		"read,grep,find,ls,ask_scout",
+		undefined,
+		"read,grep,find,ls,ask_scout",
+		undefined,
+		"read,grep,find,ls,ask_scout",
+		undefined,
+		"read,grep,find,ls,ask_scout",
+	]);
 	assert.match(prompts[0].prompt, /^Write the brief for a spec[^]*# Goal\n\nmake it fast[^]*hot path[^]*Worktree: \/w/);
 	assert.match(prompts[1].prompt, /Your scout has read the code there\.[^]*# The brief of your scout[^]*fn main\(\) is in main\.rs/);
 	assert.doesNotMatch(prompts[1].prompt, /Read the code there too/);
