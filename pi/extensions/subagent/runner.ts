@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import type { RpcExtensionUIRequest } from "@earendil-works/pi-coding-agent";
 import type { RunControls } from "./registry.ts";
 import { type RpcChannel, RpcChild, type RpcChildOptions, type RpcResponseRecord, type UiResponseBody } from "./rpc.ts";
-import { addNote, applyEvent, oneLine, type RunState } from "./run.ts";
+import { addNote, applyEvent, oneLine, type RunState, type RunStatus } from "./run.ts";
 
 const STDERR_LIMIT = 20_000;
 const SHUTDOWN_GRACE_MS = 5_000;
@@ -159,8 +159,13 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 
 	let sessionFile: string | undefined;
 	let aborted = false;
+	let finishing: AbortController | undefined;
 	const onAbort = () => {
 		aborted = true;
+		if (finishing) {
+			finishing.abort();
+			return;
+		}
 		if (options.durable) {
 			addNote(run, "info", "detached; the remote run keeps going");
 			child.kill("SIGHUP");
@@ -199,9 +204,51 @@ export async function runChild(options: RunChildOptions): Promise<void> {
 		const last = run.lastAssistant;
 		const lostDurable = options.durable === true && !sawSettled; // a remote run that ended unsettled lost its channel
 		const failed = lostDurable || !accepted.success || !last || last.stopReason === "error" || last.stopReason === "aborted";
-		run.status = aborted ? "aborted" : stopped ? "stopped" : failed ? "error" : "done";
-		if (run.status === "error" && !last?.errorMessage && !run.stderr.trim()) run.stderr = `subagent exited ${exitCode}`;
+		let status: RunStatus = aborted ? "aborted" : stopped ? "stopped" : failed ? "error" : "done";
+		if (status === "error" && !last?.errorMessage && !run.stderr.trim()) run.stderr = `subagent exited ${exitCode}`;
 		if (lostDurable && last?.errorMessage) run.stderr = `${run.stderr}${last.errorMessage}\n`;
+		if (status === "done" && child.finish) {
+			const finishAbort = new AbortController();
+			finishing = finishAbort;
+			run.activity = "finishing";
+			options.onControls?.({
+				steer: async () => "the subagent already finished",
+				followUp: async () => "the subagent already finished",
+				stop: async (by = "user") => {
+					if (stopped) return undefined;
+					stopped = true;
+					run.stoppedBy = by;
+					addNote(run, "warning", by === "agent" ? "stopped by the parent agent" : "stopped by the user");
+					onChange();
+					finishAbort.abort();
+					return undefined;
+				},
+			});
+			onChange();
+			const cancelled = new Promise<never>((_, reject) => {
+				finishAbort.signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true });
+			});
+			const work = Promise.resolve().then(() => child.finish?.(finishAbort.signal));
+			// A finish that rejects after stop or abort won the race must not crash Node.
+			// The run's status is already decided by the stop or abort.
+			work.catch(() => {});
+			try {
+				await Promise.race([work, cancelled]);
+			} catch (error) {
+				if (aborted) {
+					status = "aborted";
+				} else if (stopped) {
+					status = "stopped";
+				} else {
+					status = "error";
+					const message = (error instanceof Error ? error.message : String(error)) || "finish failed";
+					run.stderr = `${run.stderr}${message}\n`.slice(-STDERR_LIMIT);
+				}
+			} finally {
+				finishing = undefined;
+			}
+		}
+		run.status = status;
 	} finally {
 		closing = true;
 		options.onControls?.(undefined);

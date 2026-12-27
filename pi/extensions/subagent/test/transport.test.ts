@@ -1,14 +1,42 @@
 import assert from "node:assert/strict";
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { after, before, test } from "node:test";
-import { makeSandbox, RpcSession, type Sandbox } from "./harness.ts";
+import { type JsonEvent, isSubagentEnd, makeSandbox, RpcSession, type Sandbox } from "./harness.ts";
 
 let sandbox: Sandbox;
 before(() => {
-	sandbox = makeSandbox({ transports: true });
+	sandbox = makeSandbox({ transports: true, defer: true });
 });
 after(() => sandbox.cleanup());
 
 const text = (end: { result: { content: { text: string }[] } }) => end.result.content[0].text;
+
+const isResult = (e: JsonEvent) => e.type === "message_end" && e.message.role === "custom" && e.message.customType === "subagent-result";
+const isScriptEnd = (e: JsonEvent) => e.type === "tool_execution_end" && e.toolName === "codemode" && !e.parentToolCallId;
+const contentText = (content: string | { text?: string }[]) => (typeof content === "string" ? content : content.map((part) => part.text ?? "").join(""));
+
+async function script(session: RpcSession, code: string): Promise<string> {
+	const seen = session.events.filter(isScriptEnd).length;
+	await session.prompt(`script:${code}`);
+	return contentText(session.events.filter(isScriptEnd)[seen].result.content);
+}
+
+async function result(session: RpcSession, index: number, timeoutMs = 30_000): Promise<{ text: string; details: any }> {
+	await session.waitFor(() => session.events.filter(isResult).length > index, timeoutMs);
+	const event = session.events.filter(isResult)[index];
+	await session.waitFor(() => session.events.slice(session.events.indexOf(event)).some((e) => e.type === "agent_settled"));
+	const { message } = event;
+	return { text: contentText(message.content), details: message.details };
+}
+
+async function waitForFile(file: string, timeoutMs = 30_000): Promise<void> {
+	const deadline = Date.now() + timeoutMs;
+	while (!fs.existsSync(file)) {
+		if (Date.now() > deadline) throw new Error(`timed out waiting for ${file}`);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+}
 
 test("a transport fills its defaults and the result says where the run went", async () => {
 	const session = new RpcSession(sandbox);
@@ -57,5 +85,119 @@ test("a named subagent cannot switch between local and a transport, or use one t
 		assert.match(text(bare), /^`name` cannot be combined with `plain` yet\./);
 	} finally {
 		await session.close();
+	}
+});
+
+test("cwd runs local and transport subagents in that directory and refuses a missing one", async () => {
+	const other = path.join(sandbox.cwd, "other");
+	fs.mkdirSync(other, { recursive: true });
+	const session = new RpcSession(sandbox);
+	try {
+		const absolute = await session.prompt(`delegate CWD=${other} PWD`);
+		assert.equal(text(absolute), `pwd=${other}; users=["PWD"]`);
+
+		const relative = await session.prompt("delegate CWD=other PWD");
+		assert.equal(text(relative), `pwd=${other}; users=["PWD"]`);
+
+		const remote = await session.prompt(`delegate CWD=${other} VIA=remote:{} PWD`);
+		assert.equal(text(remote), `pwd=${other}; users=["PWD"]\n\n[remote · run 1 in other]`);
+
+		const missing = path.join(sandbox.cwd, "missing");
+		const refused = await session.prompt(`delegate CWD=${missing} PWD`);
+		assert.match(text(refused), new RegExp(`Working directory "${missing.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}" does not exist\\.`));
+	} finally {
+		await session.close();
+	}
+});
+
+test("continuing a named local subagent with another cwd forks it there and keeps its history", async () => {
+	const dirA = path.join(sandbox.cwd, "dir-a");
+	const dirB = path.join(sandbox.cwd, "dir-b");
+	fs.mkdirSync(dirA, { recursive: true });
+	fs.mkdirSync(dirB, { recursive: true });
+	const session = new RpcSession(sandbox);
+	try {
+		const first = await session.prompt(`delegate NAME=mover CWD=${dirA} alpha`);
+		assert.equal(first.result.details.status, "done");
+
+		const same = await session.prompt(`delegate NAME=mover CWD=${dirA} PWD`);
+		assert.ok(text(same).startsWith(`pwd=${dirA}; users=["alpha","PWD"]`));
+		assert.equal(same.result.details.sessionFile, first.result.details.sessionFile);
+
+		const moved = await session.prompt(`delegate NAME=mover CWD=${dirB} PWD`);
+		assert.ok(text(moved).startsWith(`pwd=${dirB}; users=["alpha","PWD","PWD"]`));
+		assert.notEqual(moved.result.details.sessionFile, first.result.details.sessionFile);
+
+		const stayed = await session.prompt("delegate NAME=mover PWD");
+		assert.ok(text(stayed).startsWith(`pwd=${dirB}; users=["alpha","PWD","PWD","PWD"]`));
+		assert.equal(stayed.result.details.sessionFile, moved.result.details.sessionFile);
+	} finally {
+		await session.close();
+	}
+});
+
+test("finish runs after a done child, skips failed runs, and turns its error into a resumable run error", async () => {
+	const dir = path.join(sandbox.cwd, "finish-dir");
+	fs.mkdirSync(dir, { recursive: true });
+	const session = new RpcSession(sandbox);
+	try {
+		const synced = await session.prompt(`delegate NAME=sync CWD=${dir} VIA=remote:{"touch":"synced.txt"} first`);
+		assert.equal(synced.result.details.status, "done");
+		assert.equal(fs.readFileSync(path.join(dir, "synced.txt"), "utf-8"), "brought back\n");
+
+		const failed = await session.prompt(`delegate CWD=${dir} VIA=remote:{"touch":"never.txt"} FAIL`);
+		assert.equal(failed.result.details.status, "error");
+		assert.equal(fs.existsSync(path.join(dir, "never.txt")), false);
+
+		const broken = await session.prompt(`delegate NAME=retry CWD=${dir} VIA=remote:{"failFinish":"pull-failed:disk-full"} first`);
+		assert.equal(broken.result.details.status, "error");
+		assert.match(text(broken), /^Subagent error: pull-failed:disk-full/);
+		assert.equal(Boolean(broken.result.details.sessionFile), true);
+
+		const resumed = await session.prompt(`delegate NAME=retry CWD=${dir} VIA=remote:{"touch":"after.txt"} second`);
+		assert.equal(resumed.result.details.status, "done");
+		assert.match(text(resumed), /users=\["second"\]/);
+		assert.equal(fs.existsSync(path.join(dir, "after.txt")), true);
+	} finally {
+		await session.close();
+	}
+});
+
+test("a stop or an abort ends a run whose finish never settles", async () => {
+	const dir = path.join(sandbox.cwd, "hang-dir");
+	fs.mkdirSync(dir, { recursive: true });
+
+	const stopSession = new RpcSession(sandbox);
+	try {
+		const stopMarker = path.join(dir, "stop-marker");
+		await stopSession.prompt(`delegate DEFER NAME=hanging VIA=remote:{"hangFinish":${JSON.stringify(stopMarker)}} first`);
+		await waitForFile(stopMarker);
+		await script(stopSession, 'await agent.get("hanging").stop();');
+		const stopped = await result(stopSession, 0);
+		assert.equal(stopped.details.status, "stopped");
+		assert.match(stopped.text, /Stopped at your request/);
+		assert.equal(fs.readFileSync(stopMarker, "utf-8"), "aborted");
+	} finally {
+		await stopSession.close();
+	}
+
+	const abortSession = new RpcSession(sandbox);
+	try {
+		const abortMarker = path.join(dir, "abort-marker");
+		const ends = abortSession.events.filter(isSubagentEnd).length;
+		const settled = abortSession.events.filter((e) => e.type === "agent_settled").length;
+		await abortSession.send({
+			type: "prompt",
+			message: `delegate VIA=remote:{"hangFinish":${JSON.stringify(abortMarker)}} first`,
+		});
+		await waitForFile(abortMarker);
+		await abortSession.send({ type: "abort" });
+		await abortSession.waitFor(() => abortSession.events.filter((e) => e.type === "agent_settled").length > settled);
+		const end = abortSession.events.filter(isSubagentEnd)[ends];
+		assert.equal(end.result.details.status, "aborted");
+		assert.match(text(end), /^Subagent aborted:/);
+		assert.equal(fs.readFileSync(abortMarker, "utf-8"), "aborted");
+	} finally {
+		await abortSession.close();
 	}
 });

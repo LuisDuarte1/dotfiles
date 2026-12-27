@@ -146,13 +146,15 @@ export default function (pi: ExtensionAPI) {
 				const via = /VIA=(\w+):(\S+)/.exec(prompt);
 				const fork = /FORK=(\S+)/.exec(prompt)?.[1];
 				const tools = /TOOLS=(\S+)/.exec(prompt)?.[1].split(",");
-				const subtask = prompt.replace(/^delegate\s*/, "").replace(/\s*(NAME|VIA|FORK|TOOLS)=\S+\s*/g, " ").trim();
+				const cwd = /CWD=(\S+)/.exec(prompt)?.[1];
+				const subtask = prompt.replace(/^delegate\s*/, "").replace(/\s*(NAME|VIA|FORK|TOOLS|CWD)=\S+\s*/g, " ").trim();
 				const base = {
 					...(agent === "-" ? {} : { agent }),
 					...(name ? { name } : {}),
 					...(via ? { [via[1]]: JSON.parse(via[2]) } : {}),
 					...(fork ? { fork } : {}),
 					...(tools ? { tools } : {}),
+					...(cwd ? { cwd } : {}),
 					...(prompt.includes("DEFER") ? { defer: true } : {}),
 				};
 				if (prompt.includes("SCRIPT")) {
@@ -173,6 +175,7 @@ export default function (pi: ExtensionAPI) {
 			if (last.includes("FINISH")) return reply(m, [{ type: "text", text: "Finishing." }, call("finish", { value: "one" }), call("finish", { value: "two" })]);
 			if (last.includes("ESCAPE")) return reply(m, asked ? [call("bash", { command: "echo escaped" })] : [{ type: "text", text: `tried: ${results.at(-1)}` }]);
 			if (last.includes("DECLARED")) return reply(m, [{ type: "text", text: `declared: ${declaredTools(context.messages).join(",")}` }]);
+			if (last.includes("PWD")) return reply(m, [{ type: "text", text: `pwd=${process.cwd()}; users=${JSON.stringify(users)}` }]);
 
 			const flaky = /FLAKY(\d+)/.exec(task)?.[1];
 			if (flaky && flakes < Number(flaky)) {

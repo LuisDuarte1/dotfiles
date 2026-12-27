@@ -357,6 +357,7 @@ export function addNote(run: RunState, level: NoteItem["level"], text: string): 
 interface SessionEntry {
 	type?: string;
 	id?: string;
+	cwd?: string;
 	timestamp?: string;
 	message?: Message;
 }
@@ -374,6 +375,11 @@ function parseEntries(jsonl: string): SessionEntry[] {
 
 export function lastEntryId(jsonl: string): string | undefined {
 	return parseEntries(jsonl).findLast((entry) => entry.type !== "session" && entry.id)?.id;
+}
+
+export function sessionCwd(jsonl: string): string | undefined {
+	const header = parseEntries(jsonl).find((entry) => entry.type === "session");
+	return typeof header?.cwd === "string" && header.cwd ? header.cwd : undefined;
 }
 
 // Rebuilds a finished run from its session file, so runs from before a restart can be inspected

@@ -17,6 +17,12 @@ export interface TransportContext {
 	prior?: { value: unknown; continues: boolean };
 }
 
+export interface TaskContext {
+	worktree: string;
+	files: string[];
+	edits: boolean;
+}
+
 export interface SubagentTransport {
 	param: string;
 	schema: TSchema;
@@ -27,13 +33,16 @@ export interface SubagentTransport {
 	// absent); without it `name` cannot use this transport. Synchronous: the call reserves the name after it.
 	resolve?(value: unknown, context: TransportContext): unknown;
 	describe?(value: unknown): string;
+	// Purely turns a flow's transport value into what one task run needs (worktree, extra files,
+	// whether edits come back); without it the orchestrator passes the flow's value unchanged.
+	forTask?(value: unknown, context: TaskContext): unknown;
 }
 
 export interface TransportRegistry {
 	register(transport: SubagentTransport): void;
 }
 
-const RESERVED = new Set(["task", "name", "agent", "model", "context", "defer", "fork", "tools"]);
+const RESERVED = new Set(["task", "name", "agent", "model", "context", "defer", "fork", "tools", "cwd"]);
 
 export function collectTransports(events: { emit(channel: string, data: unknown): void }): SubagentTransport[] {
 	const transports: SubagentTransport[] = [];

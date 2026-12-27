@@ -41,6 +41,9 @@ export interface RpcChannel {
 	// sends SIGTERM and SIGKILL, which for a durable child would only detach from it.
 	terminate?(): void;
 	prepare?(): Promise<{ resumed: boolean; sessionFile?: string }>;
+	// Runs after a finished child has exited, so a transport can bring its work back (such as edits
+	// from elsewhere); a rejection turns the run into an error whose reason reaches the caller.
+	finish?(signal?: AbortSignal): Promise<void>;
 }
 
 // Node's readline also splits on U+2028/U+2029, which are legal inside JSON

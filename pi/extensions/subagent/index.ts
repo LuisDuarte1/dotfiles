@@ -36,6 +36,7 @@ import {
 	resultText,
 	type RunState,
 	type RunStatus,
+	sessionCwd,
 	shortModel,
 } from "./run.ts";
 import { runChild } from "./runner.ts";
@@ -123,10 +124,6 @@ async function writeTempPrompt(name: string, body: string): Promise<{ dir: strin
 	return { dir, filePath };
 }
 
-async function readLastEntryId(file: string): Promise<string | undefined> {
-	return lastEntryId(await fs.promises.readFile(file, "utf-8").catch(() => ""));
-}
-
 async function pruneOldSessions(): Promise<void> {
 	const cutoff = Date.now() - SESSION_RETENTION_MS;
 	const entries = await fs.promises.readdir(SESSIONS_ROOT, { withFileTypes: true }).catch(() => []);
@@ -176,6 +173,7 @@ interface SubagentParams {
 	agent?: string;
 	model?: string;
 	context?: string;
+	cwd?: string;
 	defer?: boolean;
 	fork?: string;
 	tools?: string[];
@@ -213,6 +211,12 @@ function subagentParameters(transports: SubagentTransport[]) {
 			Type.String({
 				description:
 					"Optional context (file paths, prior findings, constraints) to forward so the subagent can act without re-discovering them.",
+			}),
+		),
+		cwd: Type.Optional(
+			Type.String({
+				description: "Optional working directory for the subagent (absolute, or relative to this session's directory); defaults to this session's directory.",
+				minLength: 1,
 			}),
 		),
 		defer: Type.Optional(
@@ -256,6 +260,16 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 
 		async execute(toolCallId, rawParams, signal, onUpdate, ctx): Promise<AgentToolResult<SubagentDetails>> {
 			const params = rawParams as SubagentParams;
+			const rawCwd = params.cwd?.trim();
+			if (params.cwd !== undefined && !rawCwd) throw new Error("Working directory cannot be empty.");
+			const cwd = rawCwd ? path.resolve(ctx.cwd, rawCwd) : ctx.cwd;
+			if (rawCwd) {
+				let isDir = false;
+				try {
+					isDir = fs.statSync(cwd).isDirectory();
+				} catch {}
+				if (!isDir) throw new Error(`Working directory "${cwd}" does not exist.`);
+			}
 			const explicit = transports.find((t) => params[t.param] !== undefined);
 			const name = params.name?.trim();
 			const prior = name === undefined ? undefined : findThread(ctx.sessionManager.getBranch(), name);
@@ -319,7 +333,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 			const priorFile = prior && fs.existsSync(prior.sessionFile) ? path.resolve(prior.sessionFile) : undefined;
 			const priorRun = prior?.transport ? { value: prior.transport.value, continues: priorFile !== undefined } : undefined;
 			const transportValue = transport?.resolve
-				? transport.resolve(params[transport.param], { cwd: ctx.cwd, prior: priorRun })
+				? transport.resolve(params[transport.param], { cwd, prior: priorRun })
 				: transport && params[transport.param];
 			const transportRef = transport ? { param: transport.param, value: transportValue } : undefined;
 
@@ -347,7 +361,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				name === undefined ? undefined : { name, agent: agent?.name, prompt: prior && priorFile ? prior.prompts + 1 : 1, ...(ownTools ? { tools: ownTools } : {}) };
 			const details = () => detailsFor(run, agent?.source, thread, transportRef);
 			const deferred = params.defer === true && canDefer(ctx.mode);
-			const { cwd, hasUI } = ctx; // a deferred run can outlive this ctx through a /reload
+			const { hasUI } = ctx; // a deferred run can outlive this ctx through a /reload
 			// A deferred run outlives this call and its turn, so Esc no longer reaches it; it is
 			// stopped from /subagents, and ends with the session instead.
 			const controller = deferred ? new AbortController() : undefined;
@@ -380,17 +394,23 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 				let release: (() => void) | undefined;
 				try {
 					const startFile = priorFile ?? source?.sessionFile;
-					if (thread && startFile) thread.after = await readLastEntryId(startFile);
+					const startText = startFile ? await fs.promises.readFile(startFile, "utf-8").catch(() => "") : "";
+					if (thread && startFile) thread.after = lastEntryId(startText);
+					const priorCwd = priorFile && rawCwd && !transport ? sessionCwd(startText) : undefined;
+					const sameCwd = !rawCwd || (priorCwd !== undefined && path.resolve(priorCwd) === cwd);
+					const continuedCwd =
+						!rawCwd && priorFile && !transport && path.dirname(priorFile) === sessionDir && sameCwd ? sessionCwd(startText) : undefined;
+					const childCwd = continuedCwd ? path.resolve(continuedCwd) : cwd;
 					if (source) {
 						args.push("--fork", source.sessionFile);
 					} else if (!priorFile) {
 						args.push("--name", `subagent: ${name ? `${name}: ` : ""}${oneLine(params.task, 60)}`);
-					} else if (path.dirname(priorFile) === sessionDir) {
+					} else if (path.dirname(priorFile) === sessionDir && sameCwd) {
 						args.push("--session", priorFile);
 						const now = new Date();
 						await fs.promises.utimes(sessionDir, now, now).catch(() => {}); // appending does not bump the dir mtime pruning reads
 					} else {
-						args.push("--fork", priorFile); // inherited from a forked parent: copy, never share
+						args.push("--fork", priorFile); // inherited from a forked parent, or moved to another cwd
 					}
 					if (agent?.systemPrompt.trim()) {
 						tmp = await writeTempPrompt(agent.name, agent.systemPrompt);
@@ -430,7 +450,7 @@ function createSubagentTool(pi: ExtensionAPI, state: SubagentState, widget: Suba
 						durable: transport?.durable === true,
 						command: invocation.command,
 						args: invocation.args,
-						cwd,
+						cwd: childCwd,
 						prompt,
 						signal: runSignal,
 						onChange: () => {
